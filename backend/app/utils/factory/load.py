@@ -8,7 +8,6 @@ from sqlmodel import SQLModel
 from app import models
 
 from . import results_adapter
-from .core import ANCHOR
 from .safety import ensure_safe, is_local
 
 
@@ -20,7 +19,7 @@ def _sync_url(url: str) -> str:
     return url.replace("postgresql+asyncpg://", "postgresql://")
 
 
-def _defaults() -> dict:
+def _defaults(today: datetime) -> dict:
     """column defaults that live on the models, which plain inserts would skip."""
     out = {}
     for mapper in SQLModel._sa_registry.mappers:
@@ -31,7 +30,7 @@ def _defaults() -> dict:
                 continue
             value = field.get_default(call_default_factory=True)
             if isinstance(value, datetime):
-                value = ANCHOR
+                value = today
             if value is not None:
                 columns[attr.columns[0].name] = value
         out[mapper.local_table.name] = columns
@@ -42,7 +41,7 @@ def load(ds, url: str, replace: bool = False, allow_remote: bool = False) -> dic
     ensure_safe(url, allow_remote)
     engine = create_engine(_sync_url(url))
     tables = SQLModel.metadata.sorted_tables
-    defaults = _defaults()
+    defaults = _defaults(ds.today)
     with engine.begin() as conn:
         orgs = models.Organization.__table__
         ids = [o["organization_id"] for o in ds.rows["organizations"]]

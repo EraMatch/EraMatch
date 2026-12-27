@@ -177,6 +177,19 @@ def _results(ds):
                 if column.endswith("_at") and column not in FUTURE_FIELDS and value and value > ANCHOR:
                     out.append(f"{name}.{column} is in the future")
     order = {s["stage_id"]: s["stage_order"] for s in ds.rows.get("group_pipeline_stages", [])}
+    stages = {s["stage_id"]: s for s in ds.rows.get("group_pipeline_stages", [])}
+    if ds.profile != "states":  # that one is a fixture of combinations
+        groups: dict = {}
+        for s in stages.values():
+            groups.setdefault(s["group_id"], []).append(s["state"])
+        out += [f"group {g}: more than one open stage" for g, states in groups.items() if states.count("active") > 1]
+        for p in ds.rows.get("candidate_pipeline_progress", []):
+            stage, extended = stages[p["stage_id"]], ds.results[str(p["progress_id"])].get("extended_until")
+            if stage["state"] == "not_started" or (
+                stage["state"] == "closed" and not extended
+                and (p["completed_at"] or ANCHOR) > stage["closed_at"]
+            ):
+                out.append(f"progress {p['progress_id']}: working in a stage that is not open")
     reached: dict = {}
     for p in ds.rows.get("candidate_pipeline_progress", []):
         result = ds.results[str(p["progress_id"])]

@@ -65,7 +65,7 @@ export function GroupDeleteModal({
               Delete group?
             </DialogTitle>
             <DialogDescription className="font-['Arimo',sans-serif] text-[15px] text-red-700 max-w-[360px]">
-              You are about to archive <strong>{groupName}</strong>. This group contains <strong>{candidateCount}</strong> candidates.
+              You are about to delete <strong>{groupName}</strong>. This group contains <strong>{candidateCount}</strong> candidates.
             </DialogDescription>
           </div>
 
@@ -169,7 +169,7 @@ export function GroupDeleteModal({
                 action === 'reject' ? 'bg-red-600 hover:bg-red-700 shadow-red-200' : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200'
               } disabled:opacity-50 disabled:cursor-not-allowed`}
             >
-              {isDeleting ? 'Archiving...' : 'Confirm Archival'}
+              {isDeleting ? 'Deleting...' : 'Delete group'}
             </button>
           </DialogFooter>
         </div>
