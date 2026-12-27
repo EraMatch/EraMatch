@@ -16,11 +16,14 @@ from app.services.group import GroupService
 from app.services.recruiter import RecruiterService
 
 
-def _group_methods(service):
+def _methods(service, owner):
     return [
         pytest.param(service, name, id=f"{service.__name__}.{name}")
         for name, method in inspect.getmembers(service, inspect.iscoroutinefunction)
-        if not name.startswith("_") and "group_id" in inspect.signature(method).parameters
+        if not name.startswith("_")
+        # an optional id is only a list filter, those queries filter by organization
+        and (p := inspect.signature(method).parameters.get(owner)) is not None
+        and p.default is inspect.Parameter.empty
     ]
 
 
@@ -49,7 +52,8 @@ def _arguments(method):
     }
 
 
-GROUP_METHODS = _group_methods(GroupService) + _group_methods(RecruiterService)
+GROUP_METHODS = _methods(GroupService, "group_id") + _methods(RecruiterService, "group_id")
+POSITION_METHODS = _methods(RecruiterService, "position_id") + _methods(RecruiterService, "project_id")
 
 
 def test_group_methods_are_discovered():
@@ -58,8 +62,8 @@ def test_group_methods_are_discovered():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("service, name", GROUP_METHODS)
-async def test_group_from_another_organization_is_not_found(service, name):
+@pytest.mark.parametrize("service, name", GROUP_METHODS + POSITION_METHODS)
+async def test_record_from_another_organization_is_not_found(service, name):
     session = _session_without_a_match()
     user = SimpleNamespace(id=uuid4(), organization_id=uuid4(), role="hr")
     method = getattr(service(session, user), name)

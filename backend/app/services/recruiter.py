@@ -1613,6 +1613,8 @@ class RecruiterService:
 
     async def get_project_summary(self, project_id: UUID) -> ProjectSummaryResponse:
         """Get stats for a specific project with parallel fetching."""
+        await self._require_owned(Project, project_id, "Project")
+
         try:
             # 1. Open Positions
             q_ops = select(func.count()).where(
@@ -1693,6 +1695,8 @@ class RecruiterService:
 
     async def get_position_insights(self, position_id: UUID) -> PositionInsightsResponse:
         """Get detailed metrics for a position."""
+        await self._require_owned(Position, position_id, "Position")
+
         from app.models import CandidateApplication, GroupStageConfig, CVAnalysis, CandidateStageProgress
         from collections import Counter, defaultdict
         import re
@@ -1972,6 +1976,8 @@ class RecruiterService:
 
     async def get_position_groups(self, position_id: UUID, archived: bool = False) -> list[PositionGroupResponse]:
         """List active or archived groups for a position."""
+        await self._require_owned(Position, position_id, "Position")
+
         try:
             if archived:
                 status_filter = CandidateGroup.status == "archived"
@@ -2054,20 +2060,20 @@ class RecruiterService:
             print(f"Error listing position groups: {e}")
             return []
 
-    async def _require_group(self, group_id: UUID) -> None:
-        """Raise not found unless the group is in the caller's organization."""
+    async def _require_owned(self, model, record_id: UUID, label: str) -> None:
+        """Raise not found unless the record is in the caller's organization."""
         owned = await self.session.execute(
-            select(CandidateGroup.id).where(
-                CandidateGroup.id == group_id,
-                CandidateGroup.organization_id == self.organization_id,
+            select(model.id).where(
+                model.id == record_id,
+                model.organization_id == self.organization_id,
             )
         )
         if owned.scalars().first() is None:
-            raise NotFoundException("Group not found")
+            raise NotFoundException(f"{label} not found")
 
     async def get_group_analysis(self, group_id: UUID) -> GroupAnalysisResponse:
         """Get high-level analysis for a candidate group with real data."""
-        await self._require_group(group_id)
+        await self._require_owned(CandidateGroup, group_id, "Group")
 
         try:
             # 1. Match Accuracy — scope by group via CandidateApplication, stage_type not needed here
@@ -2126,7 +2132,7 @@ class RecruiterService:
 
     async def get_group_technical_ai(self, group_id: UUID) -> TechnicalAIResponse:
         """Get combined technical and AI stats with expanded metrics."""
-        await self._require_group(group_id)
+        await self._require_owned(CandidateGroup, group_id, "Group")
 
         try:
             # Tech: Assessment scores — join GroupStageConfig for stage_type, CandidateApplication for group
@@ -2197,7 +2203,7 @@ class RecruiterService:
 
     async def get_group_risks(self, group_id: UUID) -> RiskBreakdownResponse:
         """Get integrity risks for a candidate group."""
-        await self._require_group(group_id)
+        await self._require_owned(CandidateGroup, group_id, "Group")
 
         try:
             q_risks = select(ProctoringFlag.severity).join(
