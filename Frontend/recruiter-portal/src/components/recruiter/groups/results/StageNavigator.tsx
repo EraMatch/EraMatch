@@ -16,7 +16,8 @@ interface StageNavigatorProps {
     items: StageNavItem[];
     selected: StageKey;
     onSelect: (key: StageKey) => void;
-    onConfigure: (key: StageKey) => void;
+    // left out for roles that can not set a stage up
+    onConfigure?: (key: StageKey) => void;
 }
 
 const ICONS: Record<string, typeof FileText> = {
@@ -37,7 +38,7 @@ export function StageNavigator({ items, selected, onSelect, onConfigure }: Stage
                 const Icon = ICONS[item.key] ?? FileText;
                 const active = selected === item.key;
                 const locked = isLocked(item.lifecycle);
-                const showConfig = item.key !== 'overview';
+                const showConfig = !!onConfigure && item.key !== 'overview';
                 return (
                     <div
                         key={item.key}
@@ -79,7 +80,7 @@ export function StageNavigator({ items, selected, onSelect, onConfigure }: Stage
                             <button
                                 type="button"
                                 aria-label={`Configure ${item.label}`}
-                                onClick={() => onConfigure(item.key)}
+                                onClick={() => onConfigure?.(item.key)}
                                 className="absolute right-2 top-2 rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#6366f1]"
                             >
                                 <Settings size={14} />
