@@ -15,6 +15,7 @@ from app.models import CandidateProfile, CandidateApplication, User, Position, C
 from app.schemas import CandidateCreate, CandidateUpdate, ApplicationCreate, CandidateResponse, CandidateUploadResponse
 from app.core.security import hash_password
 from app.services.email import EmailService
+from app.services.results import effective_score
 from app.services.prescore import PreScoreService
 import secrets
 import string
@@ -580,19 +581,11 @@ class CandidateService:
                 if p.session_type == "assessment":
                     pipeline_status["assessment"]["status"] = p.status
                     # Store completion info for later use
-                    if p.status == "completed" or p.score is not None:
-                        score_val = float(p.score or 0.0)
-                        max_val = float(p.max_score or 100.0)
-                        perc = (score_val / max_val) * 100 if max_val > 0 else 0.0
-                        scores["assessment"] = round(perc, 1)
+                    scores["assessment"] = effective_score(p) or 0.0
                 elif p.session_type == "ai_interview":
                     pipeline_status["aiInterview"]["status"] = p.status
                     # Store AI interview score even if not completed
-                    if p.score is not None:
-                        score_val = float(p.score or 0.0)
-                        max_val = float(p.max_score or 100.0)
-                        perc = (score_val / max_val) * 100 if max_val > 0 else 0.0
-                        scores["aiInterview"] = round(perc, 1)
+                    scores["aiInterview"] = effective_score(p) or 0.0
                 elif p.session_type == "live_interview":
                     pipeline_status["liveInterview"]["status"] = p.status
                     if p.session_id:
@@ -822,7 +815,6 @@ class CandidateService:
                         "maxPoints": total_points,
                         "percentageScore": round(percentage_score, 1)
                     }
-                    scores["assessment"] = round(percentage_score, 1)
 
             
             # Fetch video interview responses
@@ -840,8 +832,6 @@ class CandidateService:
                 if interview_session.status == "completed":
                     pipeline_status["aiInterview"]["status"] = "completed"
                     pipeline_status["aiInterview"]["completedAt"] = interview_session.completed_at.isoformat() if interview_session.completed_at else None
-                    if interview_session.overall_score is not None:
-                        scores["aiInterview"] = round(float(interview_session.overall_score), 1)
                 elif interview_session.status == "in_progress":
                     pipeline_status["aiInterview"]["status"] = "in-progress"
                 
