@@ -1,0 +1,53 @@
+"""dataset container and the deterministic helpers everything else uses."""
+
+import hashlib
+import json
+import random
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+# fixed "today" so a seed always gives the same timestamps
+ANCHOR = datetime(2026, 12, 20, 12, 0, 0)
+
+
+def day(month: int, date: int, hour: int = 9) -> datetime:
+    return datetime(2026, month, date, hour)
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", ".", text.lower()).strip(".")
+
+
+@dataclass
+class Dataset:
+    seed: int
+    profile: str
+    rows: dict = field(default_factory=dict)
+    results: dict = field(default_factory=dict)  # progress_id -> result columns
+    events: list = field(default_factory=list)
+    github: dict = field(default_factory=dict)  # login -> account
+    records: list = field(default_factory=list)  # one per candidate stage, what was intended
+    cvs: list = field(default_factory=list)
+    conditions: dict = field(default_factory=dict)  # progress_id -> outside faults
+    cases: list = field(default_factory=list)  # states profile only
+
+    def uid(self, *key) -> UUID:
+        return uuid5(NAMESPACE_URL, f"factory:{self.seed}:" + ":".join(map(str, key)))
+
+    def rng(self, *key) -> random.Random:
+        return random.Random(f"{self.seed}:" + ":".join(map(str, key)))
+
+    def add(self, table: str, **row) -> dict:
+        self.rows.setdefault(table, []).append(row)
+        return row
+
+    def checksum(self) -> str:
+        body = [self.rows, self.results, self.events, self.github, self.records, self.cvs, self.cases]
+        text = json.dumps(body, sort_keys=True, default=str, ensure_ascii=False)
+        return hashlib.sha256(text.encode()).hexdigest()
+
+
+def later(rng, start: datetime, low_minutes: int, high_minutes: int) -> datetime:
+    return start + timedelta(minutes=rng.randint(low_minutes, high_minutes))
