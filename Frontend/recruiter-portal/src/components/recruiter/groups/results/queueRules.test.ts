@@ -30,6 +30,12 @@ describe('review queue', () => {
         expect(describeResult(item({ effective_score: null, grading_error: 'AI timeout' }), 50)).toBe('No score. AI timeout');
     });
 
+    it('says checks are not approved only when the server says so', () => {
+        const waiting = item({ grading_status: 'needs_review', effective_score: null });
+        expect(describeResult(waiting, 50)).toBe('No score. Needs a person to score it');
+        expect(describeResult({ ...waiting, review_reason: 'checks_not_approved' }, 50)).toBe('No score. Checks not approved');
+    });
+
     it('never sends hold and validates scores', () => {
         const items = [item({ decision: 'held' }), item({ decision: 'rejected' }), item({ decision: 'advanced', sent_at: 'x' })];
         expect(sendable(items).map((i) => i.decision)).toEqual(['rejected']);

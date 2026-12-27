@@ -24,6 +24,8 @@ export interface ResultItem {
     sent_at: string | null;
     can_undo: boolean;
     evidence_url: string | null;
+    // why it has no score, not sent by the api yet
+    review_reason?: string | null;
 }
 
 export interface ResultsResponse {
@@ -75,6 +77,10 @@ export function tabOf(item: ResultItem): TabKey | null {
     }
 }
 
+// only the server knows why, never inferred here
+export const waitsForChecks = (item: ResultItem) =>
+    item.effective_score === null && item.review_reason === 'checks_not_approved';
+
 export interface DecisionCheck {
     // names of people who cannot be advanced until someone scores them
     blocked: string[];
@@ -99,6 +105,7 @@ export function sendable(items: ResultItem[]): ResultItem[] {
 }
 
 export function describeResult(item: ResultItem, passMark: number | null): string {
+    if (waitsForChecks(item)) return 'No score. Checks not approved';
     if (item.effective_score === null) {
         const why = item.grading_error
             || (item.grading_status === 'needs_review' ? 'Needs a person to score it' : '')

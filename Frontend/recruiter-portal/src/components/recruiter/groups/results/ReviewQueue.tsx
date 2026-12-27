@@ -5,7 +5,7 @@ import { recruiterService } from '../../../../services/recruiter.service';
 import { ScheduleInterviewModal } from '../ScheduleInterviewModal';
 import { m3 } from '../../../../lib/m3';
 import {
-    TABS, tabOf, checkDecision, parseScore, sendable, describeResult, toCsv,
+    TABS, tabOf, waitsForChecks, checkDecision, parseScore, sendable, describeResult, toCsv,
     type TabKey, type ResultItem, type ResultStage, type Decision,
 } from './queueRules';
 
@@ -24,9 +24,10 @@ interface Props {
     positionTitle: string;
     isLastStage: boolean;
     onOpenCandidate: (applicationId: string, candidateId: string) => void;
+    onOpenChecks: () => void;
 }
 
-export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpenCandidate }: Props) {
+export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpenCandidate, onOpenChecks }: Props) {
     const queryClient = useQueryClient();
     const key = ['groups', 'results', groupId, stage];
     const { data, error, isLoading, refetch } = useQuery({ queryKey: key, queryFn: () => resultsService.get(groupId, stage), staleTime: 0 });
@@ -201,6 +202,11 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpen
                                     {i.decision_reason && `. Reason: ${i.decision_reason}`}
                                     {i.decided_by_name && `. By ${i.decided_by_name}`}
                                 </p>
+                                {waitsForChecks(i) && (
+                                    <button type="button" className="text-sm font-medium text-[#4F55C9] underline" onClick={onOpenChecks}>
+                                        Approve the checks
+                                    </button>
+                                )}
                             </div>
                             <div className="flex flex-wrap gap-2">
                                 {rowActions(i)}

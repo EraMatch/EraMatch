@@ -24,6 +24,7 @@ import type { RailCandidate } from './CandidateRail';
 import { ReviewQueue } from './ReviewQueue';
 import { CloseStagePanel } from './CloseStagePanel';
 import { resultStage } from './queueRules';
+import { GradingChecks, MissingChecksWarning, hasChecks } from './GradingChecks';
 import { ActivityLogPanel } from '../ActivityLogPanel';
 import { FiltrationFlowConfigModal } from '../FiltrationFlowConfigModal';
 import { ConfigWizardV2 } from '../../live-interview-v2/ConfigWizardV2';
@@ -48,6 +49,7 @@ export function GroupPageShell({
     const [searchParams, setSearchParams] = useSearchParams();
     const [openProfile, setOpenProfile] = useState<OpenProfileState | null>(null);
     const [closing, setClosing] = useState(false);
+    const [checksFor, setChecksFor] = useState<string | null>(null);
     const [showActivity, setShowActivity] = useState(false);
     const [toast, setToast] = useState<{ msg: string; kind: 'ok' | 'err' } | null>(null);
     const qc = useQueryClient();
@@ -222,6 +224,17 @@ export function GroupPageShell({
                         />
                     )}
 
+                    {view.stage !== 'overview' && hasChecks(resultStage(view.stage)) && checksFor !== view.stage && (
+                        <div className="mb-4 flex flex-col items-start gap-3">
+                            <button type="button" className="text-[13px] font-medium text-[#6366f1] underline" onClick={() => setChecksFor(view.stage)}>
+                                Grading checks
+                            </button>
+                            {currentLifecycle === 'configured_not_started' && (
+                                <MissingChecksWarning groupId={groupId} stage={resultStage(view.stage)} onOpen={() => setChecksFor(view.stage)} />
+                            )}
+                        </div>
+                    )}
+
                     {/* Main content area */}
                     <div className="min-h-[400px]">
                         {groupLoading ? (
@@ -230,6 +243,8 @@ export function GroupPageShell({
                                     <div key={i} className="h-14 animate-pulse rounded-[12px] bg-gray-100" />
                                 ))}
                             </div>
+                        ) : view.stage !== 'overview' && checksFor === view.stage ? (
+                            <GradingChecks groupId={groupId} stage={resultStage(view.stage)} onClose={() => setChecksFor(null)} />
                         ) : view.mode === 'configure' ? (
                             view.stage === 'live-interview' ? (
                                 <ConfigWizardV2
@@ -258,6 +273,7 @@ export function GroupPageShell({
                                     positionTitle={positionTitle}
                                     isLastStage={isLastStage}
                                     onOpenCandidate={handleOpenCandidate}
+                                    onOpenChecks={() => setChecksFor(view.stage)}
                                 />
                                 <details className="mt-6">
                                     <summary className="cursor-pointer text-[13px] font-medium text-gray-600">Stage monitoring and details</summary>

@@ -24,6 +24,9 @@ import { ActivityLogPanel } from './ActivityLogPanel';
 import { ReviewMode } from './review/ReviewMode';
 import { ScheduleInterviewModal } from './ScheduleInterviewModal';
 import { stageScore } from './results/recruiterMath';
+import { GradingChecks, MissingChecksWarning, hasChecks } from './results/GradingChecks';
+import { resultStage } from './results/queueRules';
+import { Dialog, DialogContent, DialogTitle } from '../../ui/dialog';
 import { api } from '../../../services/api';
 import { useEffect } from 'react';
 import LoadingSpinner from '../../common/LoadingSpinner';
@@ -264,6 +267,7 @@ export function EnhancedGroupOverviewV2({
 
   // NEW: Modal states for results and monitoring
   const [showStartStageModal, setShowStartStageModal] = useState(false);
+  const [showGradingChecks, setShowGradingChecks] = useState(false);
   const [showStageResults, setShowStageResults] = useState(false);
   const [showModuleMonitoring, setShowModuleMonitoring] = useState<'assessment' | 'ai-interview' | null>(null);
 
@@ -1333,6 +1337,15 @@ export function EnhancedGroupOverviewV2({
           {/* Action Buttons */}
           <div className="flex items-center flex-wrap gap-3 lg:self-end relative">
             {/* Primary CTA */}
+            {hasChecks(resultStage(currentStage)) && (
+              <button
+                type="button"
+                onClick={() => setShowGradingChecks(true)}
+                className="h-[40px] px-[16px] rounded-[8px] border border-[#e5e7eb] bg-white text-[14px] text-[#374151] hover:bg-[#f9fafb]"
+              >
+                Grading checks
+              </button>
+            )}
             {getStageActionButton()}
 
             {/* Actions Dropdown */}
@@ -2750,6 +2763,16 @@ export function EnhancedGroupOverviewV2({
             stageName={pipelineSteps.find(s => s.id === currentStage)?.name || ''}
             onConfirm={handleConfirmStartStage}
             onCancel={() => setShowStartStageModal(false)}
+            notice={
+              <MissingChecksWarning
+                groupId={groupId}
+                stage={resultStage(currentStage)}
+                onOpen={() => {
+                  setShowStartStageModal(false);
+                  setShowGradingChecks(true);
+                }}
+              />
+            }
           />
         )
       }
@@ -2883,6 +2906,15 @@ export function EnhancedGroupOverviewV2({
           />
         </div>
       )}
+
+      <Dialog open={showGradingChecks} onOpenChange={setShowGradingChecks}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+          <DialogTitle className="sr-only">Grading checks</DialogTitle>
+          {showGradingChecks && (
+            <GradingChecks groupId={groupId} stage={resultStage(currentStage)} onClose={() => setShowGradingChecks(false)} />
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Bulk Progression Modal */}
       {showBulkProgressionModal && (
