@@ -3,7 +3,7 @@ import hashlib
 
 from sqlmodel import select
 
-from app.models import GradingCheckSet
+from app.models import GradingCheckSet, OrganizationUser
 
 CHECKS_SCHEMA = {
     "type": "object",
@@ -35,6 +35,49 @@ def versions_query(organization_id, question_text: str):
         )
         .order_by(GradingCheckSet.version.desc())
     )
+
+
+def named_query(organization_id, *where):
+    """check sets with the approver, newest version first."""
+    return (
+        select(GradingCheckSet, OrganizationUser.first_name, OrganizationUser.last_name)
+        .outerjoin(
+            OrganizationUser,
+            (OrganizationUser.id == GradingCheckSet.approved_by_user_id)
+            & (OrganizationUser.organization_id == organization_id),
+        )
+        .where(GradingCheckSet.organization_id == organization_id, *where)
+        .order_by(GradingCheckSet.version.desc())
+    )
+
+
+async def named(session, organization_id, *where) -> list[dict]:
+    rows = (await session.execute(named_query(organization_id, *where))).all()
+    return [
+        {**row.model_dump(), "approved_by_name": " ".join(n for n in (first, last) if n) or None}
+        for row, first, last in rows
+    ]
+
+
+async def statuses(session, organization_id, questions: list[dict]) -> list[dict]:
+    """each question with the set that grades it, else its newest draft."""
+    hashes = [question_hash(q["question_text"]) for q in questions]
+    versions: dict[str, list] = {}
+    for row in await named(session, organization_id, GradingCheckSet.question_hash.in_(hashes)):
+        versions.setdefault(row["question_hash"], []).append(row)
+
+    keys = ("check_set_id", "version", "status", "approved_at", "approved_by_name")
+    result = []
+    for question, key in zip(questions, hashes):
+        rows = versions.get(key, [])
+        used = next((r for r in rows if r["status"] == "approved"), rows[0] if rows else {})
+        draft = rows[0] if rows and rows[0]["status"] == "draft" else {}
+        result.append({
+            **question,
+            **{k: used.get(k) for k in keys},
+            "draft_check_set_id": draft.get("check_set_id"),
+        })
+    return result
 
 
 async def approved_checks(session, organization_id, question_text: str) -> GradingCheckSet | None:

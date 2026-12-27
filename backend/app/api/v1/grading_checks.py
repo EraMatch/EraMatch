@@ -4,6 +4,7 @@ the checks ai grades against. a recruiter drafts them, then approves.
   GET  /recruiter/grading/checks?question_text=     versions for a question
   POST /recruiter/grading/checks/generate           new draft, from ai or by hand
   POST /recruiter/grading/checks/{id}/approve       approve a draft, edits allowed
+  POST /recruiter/grading/checks/status             where each question of a list or stage stands
 """
 from datetime import datetime
 from uuid import UUID
@@ -15,9 +16,10 @@ from sqlmodel import select
 
 from app.api.deps import DbSession, RecruiterUser
 from app.integrations import llm
-from app.models import GradingCheckSet
-from app.services.grading import store
+from app.models import GradingCheckSet, GroupStageConfig
+from app.services.grading import questions, store
 from app.services.grading.engine import validate_checks
+from app.services.group import GroupService
 
 router = APIRouter(prefix="/recruiter/grading/checks", tags=["Grading checks"])
 
@@ -33,10 +35,39 @@ class ApproveChecksRequest(BaseModel):
     checks: list[dict] | None = None
 
 
+class StatusRequest(BaseModel):
+    question_texts: list[str] | None = Field(default=None, max_length=500)
+    stage_id: UUID | None = None
+
+
+async def _saved(session, organization_id, check_set_id):
+    rows = await store.named(session, organization_id, GradingCheckSet.check_set_id == check_set_id)
+    return rows[0]
+
+
 @router.get("")
 async def list_checks(current_user: RecruiterUser, session: DbSession, question_text: str = Query(min_length=3)):
-    query = store.versions_query(current_user.organization_id, question_text)
-    return (await session.execute(query)).scalars().all()
+    key = store.question_hash(question_text)
+    return await store.named(session, current_user.organization_id, GradingCheckSet.question_hash == key)
+
+
+@router.post("/status")
+async def check_status(request: StatusRequest, current_user: RecruiterUser, session: DbSession):
+    if (request.stage_id is None) == (request.question_texts is None):
+        raise HTTPException(422, "Send question_texts or stage_id")
+    if request.stage_id is None:
+        asked = [{"question_text": t} for t in request.question_texts if t.strip()]
+    else:
+        query = select(GroupStageConfig).where(
+            GroupStageConfig.stage_id == request.stage_id,
+            GroupStageConfig.organization_id == current_user.organization_id,
+        )
+        stage = (await session.execute(query)).scalars().first()
+        if not stage:
+            raise HTTPException(404, "Stage not found")
+        await GroupService(session, current_user)._get_group(stage.group_id)
+        asked = await questions.of_stage(session, stage)
+    return await store.statuses(session, current_user.organization_id, asked)
 
 
 @router.post("/generate", status_code=201)
@@ -79,13 +110,13 @@ async def generate_checks(request: GenerateChecksRequest, current_user: Recruite
         prompt_version="checks-v1" if model else None,
         created_by_user_id=user_id,
     )
+    check_set_id = row.check_set_id
     session.add(row)
     try:
         await session.commit()
     except IntegrityError:
         raise HTTPException(409, "Another draft was just saved for this question. Retry.")
-    await session.refresh(row)
-    return row
+    return await _saved(session, organization_id, check_set_id)
 
 
 @router.post("/{check_set_id}/approve")
@@ -105,10 +136,10 @@ async def approve_checks(
         row.checks = validate_checks(request.checks if request.checks is not None else row.checks)
     except (ValueError, TypeError, AttributeError) as exc:
         raise HTTPException(422, str(exc))
+    organization_id = current_user.organization_id
     row.status = "approved"
     row.approved_by_user_id = current_user.id
     row.approved_at = datetime.utcnow()
     session.add(row)
     await session.commit()
-    await session.refresh(row)
-    return row
+    return await _saved(session, organization_id, check_set_id)

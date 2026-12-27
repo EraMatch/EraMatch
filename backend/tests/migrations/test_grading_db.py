@@ -23,7 +23,7 @@ from app.api.v1.candidate_assessment import _background_grade_session  # noqa: E
 from app.core.config import settings  # noqa: E402
 from app.db import migrations  # noqa: E402
 from app.integrations import llm  # noqa: E402
-from app.services.grading import assessment, interview  # noqa: E402
+from app.services.grading import assessment, interview, store  # noqa: E402
 from tests.migrations.test_migrations import database  # noqa: E402,F401
 
 QUESTION = "How do you speed up a slow page?"
@@ -59,10 +59,17 @@ def seed(engine):
 
         insert("organizations", organization_id=ids["org"], organization_name="a", admin_email="a@x.test")
         insert("organizations", organization_id=ids["other"], organization_name="b", admin_email="b@x.test")
-        insert("organization_users", user_id=ids["user"], organization_id=ids["org"])
-        insert("candidate_applications", application_id=ids["app"], organization_id=ids["org"], group_id=ids["group"])
+        insert("organization_users", user_id=ids["user"], organization_id=ids["org"],
+               first_name="Mona", last_name="Adel")
+        candidate = uuid.uuid4()
+        insert("candidate_groups", group_id=ids["group"], organization_id=ids["org"])
+        insert("github_analysis", candidate_id=candidate, organization_id=ids["org"],
+               analysis_data='{"synthesis": {"questions": [{"question": "Why did you pick a queue?"}]}}')
+        insert("candidate_applications", application_id=ids["app"], organization_id=ids["org"], group_id=ids["group"],
+               candidate_id=candidate)
         insert("group_pipeline_stages", stage_id=ids["stage"], group_id=ids["group"], stage_type="assessment",
-               config_id=ids["assessment"])
+               organization_id=ids["org"], config_id=ids["assessment"],
+               acceptance_criteria='{"github_questions_count": 3}')
         insert("assessments", assessment_id=ids["assessment"], passing_score=60)
         insert("ongoing_assessments", session_id=ids["session"], application_id=ids["app"],
                assessment_id=ids["assessment"], status="completed", max_points=10)
@@ -80,8 +87,11 @@ async def test_essay_waits_for_approved_checks_then_scores(database, monkeypatch
     ids = seed(database)
     recorded = []
 
+    reasons = []
+
     async def record(application_id, stage_id, status, score=None, error=None, meta=None, session=None):
         recorded.append((status, score))
+        reasons.append(meta.get("review_reason"))
 
     async def complete(task, messages, **kwargs):
         verdicts = [{"id": str(i), "verdict": "met", "quote": "add an index"} for i in range(1, 5)]
@@ -106,17 +116,43 @@ async def test_essay_waits_for_approved_checks_then_scores(database, monkeypatch
     await _background_grade_session(ids["session"])
     assert scores() == (None, None)
     assert recorded == [("needs_review", None)]
+    assert reasons == ["checks_not_approved"]
 
     author, stranger = User(ids["org"], ids["user"]), User(ids["other"], None)
     async with sessions() as session:
         request = api.GenerateChecksRequest(question_text=QUESTION, checks=CHECKS)
         draft = await api.generate_checks(request, author, session)
         with pytest.raises(HTTPException) as denied:
-            await api.approve_checks(draft.check_set_id, api.ApproveChecksRequest(), stranger, session)
+            await api.approve_checks(draft["check_set_id"], api.ApproveChecksRequest(), stranger, session)
         assert denied.value.status_code == 404
         assert await api.list_checks(stranger, session, QUESTION) == []
-        approved = await api.approve_checks(draft.check_set_id, api.ApproveChecksRequest(), author, session)
-        assert (approved.status, approved.version) == ("approved", 1)
+        approved = await api.approve_checks(draft["check_set_id"], api.ApproveChecksRequest(), author, session)
+        assert (approved["status"], approved["version"]) == ("approved", 1)
+        assert approved["approved_by_name"] == "Mona Adel"
+        assert (await api.list_checks(author, session, QUESTION))[0]["approved_by_name"] == "Mona Adel"
+
+        # an edit is a new draft, the approved version keeps grading until it is approved
+        edit = api.GenerateChecksRequest(question_text=QUESTION, checks=[{**c, "weight": 2} for c in CHECKS])
+        newer = await api.generate_checks(edit, author, session)
+        assert (newer["status"], newer["version"], newer["approved_by_name"]) == ("draft", 2, None)
+        assert (await store.approved_checks(session, ids["org"], QUESTION)).version == 1
+
+        asked = api.StatusRequest(question_texts=[QUESTION, "never seen"])
+        first, second = await api.check_status(asked, author, session)
+        assert (first["status"], first["version"], first["approved_by_name"]) == ("approved", 1, "Mona Adel")
+        assert first["draft_check_set_id"] == newer["check_set_id"]
+        assert (second["status"], second["check_set_id"]) == (None, None)
+        assert (await api.check_status(asked, stranger, session))[0]["status"] is None
+
+        by_stage = api.StatusRequest(stage_id=ids["stage"])
+        rows = await api.check_status(by_stage, author, session)
+        assert {(r["question_text"], r["source"], r["status"]) for r in rows} == {
+            (QUESTION, "bank", "approved"),
+            ("Why did you pick a queue?", "github", None),
+        }
+        with pytest.raises(HTTPException) as hidden:
+            await api.check_status(by_stage, stranger, session)
+        assert hidden.value.status_code == 404
 
     await _background_grade_session(ids["session"])
     assert [float(v) for v in scores()] == [10, 100]
@@ -148,6 +184,15 @@ async def test_essay_waits_for_approved_checks_then_scores(database, monkeypatch
     finally:
         raw.close()
     assert (result.status, result.score, result.check_version) == ("graded", 100, 1)
+
+    raw = database.raw_connection()
+    try:
+        unclear = await __import__("asyncio").to_thread(
+            interview.grade_transcript, raw.cursor(), str(response_id), QUESTION, ANSWER, 0.2
+        )
+    finally:
+        raw.close()
+    assert (unclear.status, unclear.score, unclear.reason) == ("needs_review", None, "low_transcript_quality")
 
     # the stage is reported once every answer is processed
     monkeypatch.setattr(interview, "record_grading", record)
