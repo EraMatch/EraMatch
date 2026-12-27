@@ -137,6 +137,15 @@ async def test_model(provider: str, model: str) -> dict:
     return {"ok": result.get("ok") is True, "message": str(result.get("message", ""))[:300]}
 
 
+async def default_models() -> dict:
+    """what each task runs on when nothing is chosen. empty when unknown"""
+    try:
+        result = await _ai_service("GET", "/model-test/defaults")
+    except (httpx.HTTPError, ValueError):
+        return {}
+    return {t: str(result[t])[:120] for t in OPTIONS["tasks"] if result.get(t)}
+
+
 async def key_status() -> dict:
     """Whether each provider key is set. None means unknown. Values never leave ai-service."""
     try:

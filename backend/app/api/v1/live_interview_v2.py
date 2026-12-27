@@ -3,6 +3,7 @@ from typing import List, Optional
 from uuid import UUID
 
 from app.api.deps import DbSession, CurrentUser, CurrentCandidate
+from app.api.v1.consent import require_consent
 from app.core.ai_service import verify_service_key
 from app.schemas.live_interview_v2 import (
     RubricCreate, RubricUpdate, RubricResponse, RubricDimension,
@@ -246,7 +247,7 @@ class SessionTokenOut(PydanticBaseModel):
     session_id: str
 
 
-@router.get("/session/token", response_model=SessionTokenOut)
+@router.get("/session/token", response_model=SessionTokenOut, dependencies=[Depends(require_consent)])
 async def get_session_token(
     db: DbSession,
     current_candidate: CurrentCandidate,

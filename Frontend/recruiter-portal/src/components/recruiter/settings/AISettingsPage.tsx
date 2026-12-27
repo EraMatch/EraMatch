@@ -103,6 +103,9 @@ export function AISettingsPage() {
         return fallback ? saved?.fallback?.model : saved?.model;
     };
 
+    // a fallback has no default of its own
+    const defaultLabel = (slot: string) => (state.defaults?.[slot] ? `default (${state.defaults[slot]})` : 'default');
+
     const modelFields = (slot: string, choice: ModelChoice | undefined, onChange: (c?: ModelChoice) => void) => (
         <div className="flex flex-wrap items-center gap-2">
             <select
@@ -112,7 +115,7 @@ export function AISettingsPage() {
                 value={choice?.provider ?? ''}
                 onChange={(e) => onChange(e.target.value ? { provider: e.target.value, model: choice?.model ?? '' } : undefined)}
             >
-                <option value="">default</option>
+                <option value="">{defaultLabel(slot)}</option>
                 {state.options.providers.map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
             {choice && (

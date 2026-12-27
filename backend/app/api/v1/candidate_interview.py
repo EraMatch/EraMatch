@@ -487,7 +487,7 @@ async def get_interview_config(candidate: CurrentCandidate, session: DbSession):
     )
 
 
-@router.post("/start", response_model=StartSessionResponse)
+@router.post("/start", response_model=StartSessionResponse, dependencies=[Depends(require_consent)])
 async def start_interview_session(
     request: StartSessionRequest,
     candidate: CurrentCandidate,
@@ -933,7 +933,7 @@ async def get_processing_status(
     )
 
 
-@router.post("/integrity-event", response_model=InterviewIntegrityEventResponse)
+@router.post("/integrity-event", response_model=InterviewIntegrityEventResponse, dependencies=[Depends(require_consent)])
 async def report_interview_integrity_event(
     request: InterviewIntegrityEventRequest,
     candidate: CurrentCandidate,
