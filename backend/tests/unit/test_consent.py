@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.v1.consent import require_consent
-from app.api.v1.router import router
+from app.api.v1 import candidate_assessment, candidate_interview
 from app.services.consent import delete_file
 
 
@@ -19,9 +19,9 @@ async def test_recordings_are_refused_without_consent():
     assert error.value.status_code == 403
 
 
-@pytest.mark.parametrize("path", ["/assessment/recording", "/interview/response"])
-def test_upload_routes_ask_for_consent(path):
-    route = next(r for r in router.routes if r.path == path)
+@pytest.mark.parametrize("module,path", [(candidate_assessment, "/recording"), (candidate_interview, "/response")])
+def test_upload_routes_ask_for_consent(module, path):
+    route = next(r for r in module.router.routes if r.path.endswith(path))
     assert require_consent in [d.call for d in route.dependant.dependencies]
 
 
