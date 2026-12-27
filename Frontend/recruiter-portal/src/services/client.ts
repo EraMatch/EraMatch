@@ -1,3 +1,5 @@
+import { ApiError } from './apiError';
+
 const API_URL = import.meta.env.VITE_API_URL || `${window.location.protocol}//${window.location.hostname}:8000/api/v1`;
 
 let isRedirectingToLogin = false;
@@ -37,8 +39,8 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit): Promise<T> 
     });
 
     if (res.status === 401) {
+        let newToken: string;
         try {
-            let newToken: string;
             if (isRefreshing && refreshPromise) {
                 newToken = await refreshPromise;
             } else {
@@ -49,25 +51,6 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit): Promise<T> 
                 });
                 newToken = await refreshPromise;
             }
-            const retryHeaders: Record<string, string> = {
-                'Authorization': `Bearer ${newToken}`,
-                ...((options?.headers as Record<string, string>) || {}),
-            };
-            if (!(options?.body instanceof FormData) && !retryHeaders['Content-Type']) {
-                retryHeaders['Content-Type'] = 'application/json';
-            }
-            const retryRes = await fetch(`${API_URL}${endpoint}`, { ...options, headers: retryHeaders });
-            if (!retryRes.ok) {
-                let detail = '';
-                try {
-                    const data = await retryRes.json();
-                    if (typeof data?.detail === 'string') detail = data.detail;
-                    else if (Array.isArray(data?.detail)) detail = data.detail.map((i: any) => i?.msg || JSON.stringify(i)).join('; ');
-                } catch { detail = ''; }
-                throw new Error(detail ? `API Error: ${detail}` : `API Error: ${retryRes.status} ${retryRes.statusText}`);
-            }
-            if (retryRes.status === 204) return {} as T;
-            return retryRes.json();
         } catch {
             if (!isRedirectingToLogin) {
                 isRedirectingToLogin = true;
@@ -79,23 +62,26 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit): Promise<T> 
             }
             throw new Error('Unauthorized');
         }
-    }
-    if (!res.ok) {
-        let detail = '';
-        try {
-            const data = await res.json();
-            if (typeof data?.detail === 'string') {
-                detail = data.detail;
-            } else if (Array.isArray(data?.detail)) {
-                detail = data.detail.map((item: any) => item?.msg || JSON.stringify(item)).join('; ');
-            }
-        } catch {
-            detail = '';
+        const retryHeaders: Record<string, string> = {
+            'Authorization': `Bearer ${newToken}`,
+            ...((options?.headers as Record<string, string>) || {}),
+        };
+        if (!(options?.body instanceof FormData) && !retryHeaders['Content-Type']) {
+            retryHeaders['Content-Type'] = 'application/json';
         }
-        throw new Error(detail ? `API Error: ${detail}` : `API Error: ${res.status} ${res.statusText}`);
+        const retryRes = await fetch(`${API_URL}${endpoint}`, { ...options, headers: retryHeaders });
+        if (!retryRes.ok) throw await toApiError(retryRes);
+        if (retryRes.status === 204) return {} as T;
+        return retryRes.json();
     }
+    if (!res.ok) throw await toApiError(res);
     if (res.status === 204) return {} as T;
     return res.json();
+}
+
+async function toApiError(res: Response): Promise<ApiError> {
+    const body = await res.json().catch(() => null);
+    return new ApiError(res.status, res.statusText, body?.detail ?? body);
 }
 
 export { API_URL, fetchAPI };

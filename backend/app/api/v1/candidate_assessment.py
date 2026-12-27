@@ -27,13 +27,14 @@ import os
 from uuid import UUID, uuid4
 import asyncio
 import time as time_module
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
 from fastapi import UploadFile, File, Form
 from sqlalchemy import select, text, bindparam
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import UUID as pgUUID, JSONB
 from app.schemas.candidate_questions import CandidateQuestion, CandidateSection
+from app.api.v1.consent import require_consent
 from app.api.deps import CurrentCandidate, DbSession
 from app.models import CandidateStageProgress
 from app.services import results
@@ -594,7 +595,7 @@ async def start_assessment_session(
     return await _start_assessment_session_impl(request, candidate, session)
 
 
-@router.post("/recording", response_model=dict)
+@router.post("/recording", response_model=dict, dependencies=[Depends(require_consent)])
 async def upload_assessment_recording(
     session_id: str = Form(...),
     recording: UploadFile = File(...),

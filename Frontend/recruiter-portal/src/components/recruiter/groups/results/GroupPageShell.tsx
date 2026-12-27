@@ -1,7 +1,7 @@
-import { useState, useMemo, useCallback, useRef } from 'react';
+import { useState, useMemo, useCallback } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, ArrowRight, Clock, Play, XCircle, Loader2 } from 'lucide-react';
+import { ChevronLeft, Clock, Play, XCircle, Loader2 } from 'lucide-react';
 import { StageNavigator } from './StageNavigator';
 import { ModeToggle } from './ModeToggle';
 import { parseGroupViewParams, buildGroupViewSearch } from './groupViewState';
@@ -13,8 +13,6 @@ import {
     useGroupDetail,
     useStageMonitoring,
     useStartStage,
-    useCloseStage,
-    useBulkProgressCandidates,
 } from '../../../../hooks/groups/useGroups';
 import { queryKeys } from '../../../../lib/queryKeys';
 import { OverviewMatrixView } from './OverviewMatrixView';
@@ -23,8 +21,10 @@ import { AIInterviewResultsView } from './AIInterviewResultsView';
 import { LiveInterviewResultsView } from './LiveInterviewResultsView';
 import { CandidateProfile, getRailTabForStage } from '../../candidates/CandidateProfile';
 import type { RailCandidate } from './CandidateRail';
-import { StageReviewPage } from '../StageReviewPage';
-import { monitoringToCandidates } from './monitoringToCandidates';
+import { ReviewQueue } from './ReviewQueue';
+import { CloseStagePanel } from './CloseStagePanel';
+import { resultStage } from './queueRules';
+import { GradingChecks, MissingChecksWarning, hasChecks } from './GradingChecks';
 import { ActivityLogPanel } from '../ActivityLogPanel';
 import { FiltrationFlowConfigModal } from '../FiltrationFlowConfigModal';
 import { ConfigWizardV2 } from '../../live-interview-v2/ConfigWizardV2';
@@ -48,15 +48,14 @@ export function GroupPageShell({
 }: GroupPageShellProps) {
     const [searchParams, setSearchParams] = useSearchParams();
     const [openProfile, setOpenProfile] = useState<OpenProfileState | null>(null);
-    const [openStageReview, setOpenStageReview] = useState(false);
+    const [closing, setClosing] = useState(false);
+    const [checksFor, setChecksFor] = useState<string | null>(null);
     const [showActivity, setShowActivity] = useState(false);
     const [toast, setToast] = useState<{ msg: string; kind: 'ok' | 'err' } | null>(null);
     const qc = useQueryClient();
     const { data: groupDetail, isLoading: groupLoading } = useGroupDetail(groupId);
 
     const startStage = useStartStage();
-    const closeStage = useCloseStage();
-    const bulkProgress = useBulkProgressCandidates();
 
     const showToast = useCallback((msg: string, kind: 'ok' | 'err' = 'ok') => {
         setToast({ msg, kind });
@@ -109,32 +108,8 @@ export function GroupPageShell({
         }));
     }, [monitoringData]);
 
-    const stageReviewCandidates = useMemo(
-        () => monitoringToCandidates((monitoringData as any)?.candidates ?? [], view.stage),
-        [monitoringData, view.stage],
-    );
-
-    // application_id → candidate_id lookup for onViewCandidate in StageReviewPage
-    const appIdToCandId = useMemo<Record<string, string>>(() => {
-        const mc = (monitoringData as any)?.candidates ?? [];
-        const map: Record<string, string> = {};
-        for (const c of mc) {
-            map[String(c.application_id)] = String(c.candidate_id);
-        }
-        return map;
-    }, [monitoringData]);
-
-    const stageReviewPipelineSteps = useMemo(
-        () => navItems.filter((n: any) => n.key !== 'overview').map((n: any) => ({ id: n.key, name: n.label })),
-        [navItems],
-    );
-
-    const stageReviewCurrentIndex = stageReviewPipelineSteps.findIndex((s: any) => s.id === view.stage);
-    const stageReviewIsLastStage = stageReviewCurrentIndex === stageReviewPipelineSteps.length - 1 && stageReviewCurrentIndex >= 0;
-
-    const handlePromoteSelected = useCallback(() => {
-        setOpenStageReview(true);
-    }, []);
+    const stageKeys = navItems.filter((n: any) => n.key !== 'overview').map((n: any) => n.key);
+    const isLastStage = stageKeys[stageKeys.length - 1] === view.stage;
 
     const stageLabel = useCallback(
         (key: string) => navItems.find((n: any) => n.key === key)?.label ?? key,
@@ -150,83 +125,6 @@ export function GroupPageShell({
             showToast(err?.message || 'Failed to start stage — please try again', 'err');
         }
     }, [startStage, groupId, view.stage, qc, showToast, stageLabel]);
-
-    const handleCloseStage = useCallback(async () => {
-        try {
-            const res: any = await closeStage.mutateAsync({ groupId, stage: view.stage });
-            qc.invalidateQueries({ queryKey: queryKeys.groups.stageMonitoring(groupId, view.stage) });
-            const autoFailed = res?.auto_failed_count ?? 0;
-            showToast(
-                autoFailed > 0
-                    ? `${stageLabel(view.stage)} closed — ${autoFailed} candidate(s) auto-failed`
-                    : `${stageLabel(view.stage)} stage closed`,
-            );
-        } catch (err: any) {
-            showToast(err?.message || 'Failed to close stage — please try again', 'err');
-        }
-    }, [closeStage, groupId, view.stage, qc, showToast, stageLabel]);
-
-    // StageReviewPage fires onProgressCandidates('progress') and THEN onPromoteAndStart()
-    // synchronously for the "Promote & Start Next" button. We queue the action and flush it
-    // once on the next microtask, so the bulk call runs exactly once with the right startNext.
-    const pendingBulkRef = useRef<{ indices: number[]; action: 'progress' | 'reject' | 'hold'; startNext: boolean } | null>(null);
-    const flushScheduledRef = useRef(false);
-
-    // Maps selected StageReviewPage indices → real application UUIDs, calls bulk-progress,
-    // and (optionally) starts the next stage.
-    const runBulkProgress = useCallback(
-        async (selectedIndices: number[], action: 'progress' | 'reject' | 'hold', startNext: boolean) => {
-            const appIds = selectedIndices
-                .map((i) => stageReviewCandidates[i]?.applicationId ?? '')
-                .filter(Boolean);
-            if (appIds.length === 0) {
-                setOpenStageReview(false);
-                return;
-            }
-            try {
-                await bulkProgress.mutateAsync({
-                    groupId,
-                    payload: { application_ids: appIds, action, current_stage_type: view.stage },
-                });
-                qc.invalidateQueries({ queryKey: queryKeys.groups.stageMonitoring(groupId, view.stage) });
-                qc.invalidateQueries({ queryKey: queryKeys.groups.detail(groupId) });
-
-                const verb = action === 'progress' ? 'progressed' : action === 'reject' ? 'rejected' : 'held';
-                showToast(`${appIds.length} candidate(s) ${verb}`);
-
-                if (startNext && action === 'progress') {
-                    const nextStage = stageReviewPipelineSteps[stageReviewCurrentIndex + 1]?.id;
-                    if (nextStage) {
-                        try {
-                            await startStage.mutateAsync({ groupId, stage: nextStage });
-                            qc.invalidateQueries({ queryKey: queryKeys.groups.detail(groupId) });
-                            showToast(`${stageLabel(nextStage)} stage started — invitations sent`);
-                            setView({ stage: nextStage as StageKey, mode: 'results' });
-                        } catch (err: any) {
-                            showToast(err?.message || 'Promoted, but failed to start next stage', 'err');
-                        }
-                    }
-                }
-            } catch (err: any) {
-                showToast(err?.message || 'Bulk action failed — please try again', 'err');
-            } finally {
-                setOpenStageReview(false);
-            }
-        },
-        [bulkProgress, startStage, groupId, view.stage, qc, showToast, stageLabel,
-         stageReviewCandidates, stageReviewPipelineSteps, stageReviewCurrentIndex],
-    );
-
-    const scheduleBulkFlush = useCallback(() => {
-        if (flushScheduledRef.current) return;
-        flushScheduledRef.current = true;
-        queueMicrotask(() => {
-            flushScheduledRef.current = false;
-            const p = pendingBulkRef.current;
-            pendingBulkRef.current = null;
-            if (p) void runBulkProgress(p.indices, p.action, p.startNext);
-        });
-    }, [runBulkProgress]);
 
     const handleOpenCandidate = useCallback(
         (applicationId: string, candidateId: string) => {
@@ -249,7 +147,7 @@ export function GroupPageShell({
         <div className="relative">
             {/* Main shell content — hidden (invisible + no pointer events) when profile open */}
             <div className={openProfile ? 'invisible pointer-events-none' : undefined}>
-                <div className="mx-auto max-w-[1280px] px-6 py-6">
+                <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6">
                     <button
                         type="button"
                         onClick={onBack}
@@ -287,7 +185,7 @@ export function GroupPageShell({
                         />
                     </div>
 
-                    <div className="mb-4 flex items-center justify-between gap-3">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                         <ModeToggle mode={view.mode} onChange={(mode: ViewMode) => setView({ ...view, mode })} />
 
                         {view.stage !== 'overview' && currentLifecycle === 'configured_not_started' && (
@@ -305,26 +203,37 @@ export function GroupPageShell({
                         {view.stage !== 'overview' && currentLifecycle === 'active' && (
                             <button
                                 type="button"
-                                onClick={handleCloseStage}
-                                disabled={closeStage.isPending}
-                                className="flex items-center gap-2 rounded-[8px] bg-[#ef4444] px-4 py-2 text-[13px] font-semibold text-white hover:bg-[#dc2626] disabled:bg-[#9ca3af] disabled:cursor-not-allowed transition-colors shadow-sm"
+                                onClick={() => setClosing(true)}
+                                className="flex items-center gap-2 rounded-[8px] bg-[#ef4444] px-4 py-2 text-[13px] font-semibold text-white hover:bg-[#dc2626] transition-colors shadow-sm"
                             >
-                                {closeStage.isPending ? <Loader2 size={14} className="animate-spin" /> : <XCircle size={14} />}
-                                {closeStage.isPending ? 'Closing…' : 'Close Stage'}
-                            </button>
-                        )}
-
-                        {view.stage !== 'overview' && currentLifecycle === 'closed_awaiting_decision' && (
-                            <button
-                                type="button"
-                                onClick={handlePromoteSelected}
-                                className="flex items-center gap-2 rounded-[8px] bg-[#6366f1] px-4 py-2 text-[13px] font-semibold text-white hover:bg-[#5558e3] transition-colors shadow-sm"
-                            >
-                                <ArrowRight size={14} />
-                                Promote Selected →
+                                <XCircle size={14} />
+                                Close Stage
                             </button>
                         )}
                     </div>
+
+                    {closing && view.stage !== 'overview' && (
+                        <CloseStagePanel
+                            key={view.stage}
+                            groupId={groupId}
+                            stage={resultStage(view.stage)}
+                            onDone={(message) => {
+                                setClosing(false);
+                                if (message) showToast(message);
+                            }}
+                        />
+                    )}
+
+                    {view.stage !== 'overview' && hasChecks(resultStage(view.stage)) && checksFor !== view.stage && (
+                        <div className="mb-4 flex flex-col items-start gap-3">
+                            <button type="button" className="text-[13px] font-medium text-[#6366f1] underline" onClick={() => setChecksFor(view.stage)}>
+                                Grading checks
+                            </button>
+                            {currentLifecycle === 'configured_not_started' && (
+                                <MissingChecksWarning groupId={groupId} stage={resultStage(view.stage)} onOpen={() => setChecksFor(view.stage)} />
+                            )}
+                        </div>
+                    )}
 
                     {/* Main content area */}
                     <div className="min-h-[400px]">
@@ -334,6 +243,8 @@ export function GroupPageShell({
                                     <div key={i} className="h-14 animate-pulse rounded-[12px] bg-gray-100" />
                                 ))}
                             </div>
+                        ) : view.stage !== 'overview' && checksFor === view.stage ? (
+                            <GradingChecks groupId={groupId} stage={resultStage(view.stage)} onClose={() => setChecksFor(null)} />
                         ) : view.mode === 'configure' ? (
                             view.stage === 'live-interview' ? (
                                 <ConfigWizardV2
@@ -353,26 +264,34 @@ export function GroupPageShell({
                                 candidates={candidates}
                                 onOpenCandidate={handleOpenCandidate}
                             />
-                        ) : view.stage === 'assessment' ? (
-                            <AssessmentResultsView
-                                groupId={groupId}
-                                onOpenCandidate={handleOpenCandidate}
-                                onOpenSuspectReview={handleOpenSuspectReview}
-                            />
-                        ) : view.stage === 'ai-interview' ? (
-                            <AIInterviewResultsView
-                                groupId={groupId}
-                                onOpenCandidate={handleOpenCandidate}
-                            />
-                        ) : view.stage === 'live-interview' ? (
-                            <LiveInterviewResultsView
-                                groupId={groupId}
-                                onOpenCandidate={handleOpenCandidate}
-                            />
                         ) : (
-                            <div className="flex items-center justify-center rounded-[14px] border border-dashed border-gray-200 bg-gray-50 py-16">
-                                <p className="text-[13px] text-gray-400">Select a stage above to see results.</p>
-                            </div>
+                            <>
+                                <ReviewQueue
+                                    key={view.stage}
+                                    groupId={groupId}
+                                    stage={resultStage(view.stage)}
+                                    positionTitle={positionTitle}
+                                    isLastStage={isLastStage}
+                                    onOpenCandidate={handleOpenCandidate}
+                                    onOpenChecks={() => setChecksFor(view.stage)}
+                                />
+                                <details className="mt-6">
+                                    <summary className="cursor-pointer text-[13px] font-medium text-gray-600">Stage monitoring and details</summary>
+                                    <div className="mt-3">
+                                        {view.stage === 'assessment' ? (
+                                            <AssessmentResultsView
+                                                groupId={groupId}
+                                                onOpenCandidate={handleOpenCandidate}
+                                                onOpenSuspectReview={handleOpenSuspectReview}
+                                            />
+                                        ) : view.stage === 'ai-interview' ? (
+                                            <AIInterviewResultsView groupId={groupId} onOpenCandidate={handleOpenCandidate} />
+                                        ) : (
+                                            <LiveInterviewResultsView groupId={groupId} onOpenCandidate={handleOpenCandidate} />
+                                        )}
+                                    </div>
+                                </details>
+                            </>
                         )}
                     </div>
                 </div>
@@ -396,49 +315,9 @@ export function GroupPageShell({
                 </div>
             )}
 
-            {/* Stage review / promote overlay */}
-            {openStageReview && (
-                <div className="absolute inset-0 z-50 bg-white overflow-y-auto min-h-screen">
-                    <StageReviewPage
-                        stageName={navItems.find((n: any) => n.key === view.stage)?.label ?? ''}
-                        stageId={view.stage}
-                        candidates={stageReviewCandidates as any}
-                        pipelineSteps={stageReviewPipelineSteps}
-                        currentStageIndex={stageReviewCurrentIndex}
-                        isLastStage={stageReviewIsLastStage}
-                        startDate={new Date()}
-                        endDate={new Date()}
-                        acceptanceCriteria={{ minimumTechnicalScore: 70, allowedIntegrityRisk: 'low', requiredVerdict: 'pass' }}
-                        sourceStage={view.stage as 'assessment' | 'ai-interview' | 'live-interview'}
-                        onBack={() => setOpenStageReview(false)}
-                        onProgressCandidates={(selectedIndices: number[], action: 'progress' | 'reject' | 'hold') => {
-                            // Queue; flushed once on microtask (onPromoteAndStart may flip startNext first).
-                            pendingBulkRef.current = { indices: selectedIndices, action, startNext: false };
-                            scheduleBulkFlush();
-                        }}
-                        onFinalDecision={() => {
-                            // Progress was already queued by onProgressCandidates; just close after flush.
-                            setOpenStageReview(false);
-                        }}
-                        onViewCandidate={(idx: number) => {
-                            // Open the inline candidate profile for the candidate at this index
-                            const item = stageReviewCandidates[idx];
-                            if (item) {
-                                const candId = appIdToCandId[item.applicationId];
-                                if (candId) setOpenProfile({ candidateId: candId, applicationId: item.applicationId });
-                            }
-                        }}
-                        onPromoteAndStart={() => {
-                            // Fires synchronously right after onProgressCandidates — flip the queued intent.
-                            if (pendingBulkRef.current) pendingBulkRef.current.startNext = true;
-                        }}
-                    />
-                </div>
-            )}
-
             {/* Activity drawer */}
             {showActivity && (
-                <div className="absolute right-0 top-0 z-30 h-full w-[420px] bg-white shadow-2xl border-l border-gray-200 overflow-y-auto">
+                <div className="absolute right-0 top-0 z-30 h-full w-full max-w-[420px] bg-white shadow-2xl border-l border-gray-200 overflow-y-auto">
                     <ActivityLogPanel
                         groupId={groupId}
                         groupName={groupName}

@@ -5,5 +5,7 @@ export default defineConfig({
         environment: 'node',
         include: ['src/**/*.test.ts'],
         globals: false,
+        // client.ts falls back to window, which node does not have
+        env: { VITE_API_URL: 'http://localhost:8000/api/v1' },
     },
 });

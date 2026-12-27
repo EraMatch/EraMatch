@@ -1648,3 +1648,27 @@ class ApplicationEvent(SQLModel, table=True):
     actor_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
     actor_type: str = Field(default="system", max_length=10)  # person, system, ai
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# =============================================================================
+# CONSENT AND RETENTION
+# =============================================================================
+
+class ConsentRecord(SQLModel, table=True):
+    __tablename__ = "consent_records"
+
+    consent_id: UUID = Field(default_factory=uuid4, primary_key=True)
+    candidate_id: UUID = Field(foreign_key="candidate_profiles.candidate_id", index=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id")
+    version: str = Field(max_length=30)
+    accepted_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class RetentionPolicy(SQLModel, table=True):
+    __tablename__ = "retention_policies"
+
+    organization_id: UUID = Field(foreign_key="organizations.organization_id", primary_key=True)
+    days: int
+    enabled: bool = Field(default=False)
+    updated_by: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    updated_at: datetime = Field(default_factory=datetime.utcnow)

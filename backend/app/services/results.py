@@ -1393,6 +1393,7 @@ async def _outcome(session: AsyncSession, app: CandidateApplication, position: P
             "sent": "Accept or decline the offer",
             "accepted": "We will contact you with the details",
             "expired": "The offer has expired",
+            "declined": "You declined this offer",
         }
         return {
             **out,

@@ -32,6 +32,7 @@ celery_app = Celery(
         "worker.tasks.qag",
         "worker.tasks.question_refactor",
         "worker.tasks.sweep",
+        "worker.tasks.retention",
     ],
 )
 
@@ -51,8 +52,10 @@ celery_app.conf.update(
     broker_transport_options={"visibility_timeout": VISIBILITY_TIMEOUT},
     task_default_queue="quick",
     task_routes={name: {"queue": "slow"} for name in SLOW_TASKS},
+    # needs `celery beat` (or `worker -B`) to fire
     beat_schedule={
         "sweep-stuck-jobs": {"task": "worker.tasks.sweep.sweep_stuck_jobs", "schedule": 600},
+        "retention-cleanup": {"task": "worker.tasks.retention.cleanup_expired_data", "schedule": 86400.0},
     },
 )
 

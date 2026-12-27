@@ -60,6 +60,7 @@ import { CandidateRail } from '../groups/results/CandidateRail';
 import type { RailCandidate } from '../groups/results/CandidateRail';
 import { AnswerReviewWithHITL } from '../assessments/AnswerReviewWithHITL';
 import { ModuleDetailAssessment } from '../assessments/ModuleDetailAssessment';
+import { scoreOutOfTen } from '../groups/results/recruiterMath';
 import { ModuleDetailAIInterview } from '../interviews/ModuleDetailAIInterview';
 
 export type TabType = 'overview' | 'resume' | 'github' | 'assessment' | 'integrity' | 'interview' | 'live-interview' | 'notes' | 'final-report';
@@ -264,18 +265,6 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
     completedAt: 'N/A',
     duration: 'N/A',
     topicScores: []
-  };
-
-  const formatInterviewScore = (value: unknown): string => {
-    const numericValue = Number(value);
-    if (!Number.isFinite(numericValue) || numericValue < 0) {
-      return 'N/A';
-    }
-
-    const normalizedValue = numericValue > 10 ? numericValue / 10 : numericValue;
-    return Number.isInteger(normalizedValue)
-      ? String(normalizedValue)
-      : normalizedValue.toFixed(1);
   };
 
   const interviewData = candidate.interviewData || {
@@ -778,10 +767,10 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
                       AI Interview
                     </div>
                     <div className="text-[32px] font-bold text-purple-600 leading-none font-['Arimo',sans-serif]">
-                      {formatInterviewScore(displayAIInterviewScore)}<span className="text-[18px] text-purple-400">/10</span>
+                      {scoreOutOfTen(displayAIInterviewScore)}<span className="text-[18px] text-purple-400">/10</span>
                     </div>
                     <div className="mt-2 h-1 rounded-full bg-purple-100 mx-auto w-14 overflow-hidden">
-                      <div className="h-full bg-purple-500 rounded-full" style={{ width: `${Math.min(100, Number(formatInterviewScore(displayAIInterviewScore)) * 10)}%` }} />
+                      <div className="h-full bg-purple-500 rounded-full" style={{ width: `${Math.min(100, Number(scoreOutOfTen(displayAIInterviewScore)) * 10)}%` }} />
                     </div>
                   </button>
                 )}
@@ -1921,7 +1910,7 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
                     <div className="bg-white border border-[#e5e7eb] rounded-2xl p-6">
                       <h3 className="text-[#111827] mb-3">Final Recommendation</h3>
                       <p className="text-sm text-gray-700 leading-relaxed mb-4">
-                        This recommendation is generated from current pipeline outcomes and score signals for {candidate.name}. Pre-score is {formatScore(scoreBreakdown?.pre_score_final ?? scoreBreakdown?.match_score, 0)}%, assessment is {formatScore(candidate.scores.assessment, 0)}%, AI interview is {formatInterviewScore(candidate.scores.aiInterview)}/10, and GitHub is {showGithubProfileLock ? 'pending' : formatScore(displayGithubScore, 0)}.
+                        This recommendation is generated from current pipeline outcomes and score signals for {candidate.name}. Pre-score is {formatScore(scoreBreakdown?.pre_score_final ?? scoreBreakdown?.match_score, 0)}%, assessment is {formatScore(candidate.scores.assessment, 0)}%, AI interview is {scoreOutOfTen(candidate.scores.aiInterview)}/10, and GitHub is {showGithubProfileLock ? 'pending' : formatScore(displayGithubScore, 0)}.
                       </p>
                       {recommendationReasons.length > 0 && (
                         <div className="mb-4">
