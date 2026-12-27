@@ -60,3 +60,10 @@ def test_damaged_file_is_a_422_with_a_reason(monkeypatch):
     response = TestClient(app).post("/cv-parsing/extract-text", files={"file": ("cv.pdf", b"junk")})
     assert response.status_code == 422
     assert "damaged" in response.json()["detail"]
+
+
+def test_engine_names_from_the_settings_page(monkeypatch):
+    asked = fake(monkeypatch, {1: LONG, 2: ""})
+    ocr.extract_text("cv.pdf", "ocria_nano")
+    assert ocr.extract_text("cv.pdf", "none")["ocr_pages"] == []
+    assert asked == [("ocria-nano", "2")]

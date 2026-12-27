@@ -86,3 +86,20 @@ def test_nothing_in_the_service_can_make_up_a_transcript():
 def test_result_names_the_answer_language(monkeypatch, text, detected, language):
     use(monkeypatch, detected, [segment(text)])
     assert run("whisper")["answer_language"] == language
+
+
+@pytest.mark.parametrize("saved, engine", [("faster_whisper_local", "whisper"), ("google_stt", None), (None, None)])
+def test_saved_speech_engine_is_mapped(monkeypatch, saved, engine):
+    asked = []
+
+    async def ai_settings(organization_id):
+        return {"speech": {"stt": saved}} if saved else {}
+
+    async def transcribe_audio(url, language, chosen):
+        asked.append(chosen)
+        return {"transcript": "hi"}
+
+    monkeypatch.setattr(transcribe, "get_ai_settings", ai_settings)
+    monkeypatch.setattr(transcribe, "transcribe_audio", transcribe_audio)
+    asyncio.run(transcribe.transcribe(transcribe.TranscribeRequest(audio_url="u")))
+    assert asked == [engine]

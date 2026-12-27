@@ -5,7 +5,7 @@ are read with ocr (ocria-nano by default, on cpu).
 import threading
 import unicodedata
 
-ENGINES = ("ocria-nano", "tesseract")
+ENGINES = ("ocria-nano", "tesseract", "none")
 MIN_CHARS = 20  # letters and digits a page needs to count as having text
 
 _lock = threading.Lock()
@@ -43,6 +43,7 @@ def _ready(engine: str) -> None:
 def extract_text(path: str, engine: str) -> dict:
     from liteparse import LiteParse
 
+    engine = engine.replace("_", "-")  # the settings page says ocria_nano
     if engine not in ENGINES:
         raise OcrUnavailable(f"unknown ocr engine: {engine}")
     try:
@@ -52,6 +53,8 @@ def extract_text(path: str, engine: str) -> dict:
     pages = {p.page_num: p.markdown or p.text for p in native.pages}
 
     missing = sorted(n for n, text in pages.items() if not _usable(text))
+    if engine == "none":
+        missing = []
     if missing:
         _ready(engine)
         try:
