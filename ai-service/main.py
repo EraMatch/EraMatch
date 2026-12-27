@@ -17,6 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from config import settings
 from routers import llm, custom, transcribe, evaluate, question_import, anomaly_detection, github_analysis, proctoring, cv_parsing, behavioral, model_test
 from service_auth import ensure_configured, require_proctoring_client, require_service
+from services.llm_client import organization_var
 
 logging.basicConfig(
     level=logging.DEBUG if settings.DEBUG else logging.INFO,
@@ -36,6 +37,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.middleware("http")
+async def organization_context(request, call_next):
+    """per organization llm settings and limits follow this header."""
+    token = organization_var.set(request.headers.get("X-Organization-Id"))
+    try:
+        return await call_next(request)
+    finally:
+        organization_var.reset(token)
+
 
 # Every router needs credentials. Only proctoring is open to candidate tokens.
 SERVICE_ONLY = [Depends(require_service)]
@@ -66,11 +77,8 @@ async def startup_event():
             # Load model in a background thread to avoid blocking startup
             def load_model():
                 try:
-                    model = get_model()
-                    if model != "mock":
-                        print("[Startup] Whisper model pre-loaded successfully")
-                    else:
-                        print("[Startup] Whisper model failed, using mock")
+                    get_model()
+                    print("[Startup] Whisper model pre-loaded successfully")
                 except Exception as e:
                     print(f"[Startup] Whisper pre-load error: {e}")
             t = threading.Thread(target=load_model, daemon=True)

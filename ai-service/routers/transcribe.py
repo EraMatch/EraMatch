@@ -1,46 +1,49 @@
 """
-Transcription router - audio/video to text using Whisper.
+Transcription router - audio/video to text, whisper or midad.
 """
+import logging
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from services.whisper import transcribe_audio
+from config import settings
+from services.llm_client import get_ai_settings, organization_var
+from services.whisper import TranscriptionError, transcribe_audio
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+# the settings page names engines its own way
+ENGINES = {"faster_whisper_local": "whisper"}
 
 
 class TranscribeRequest(BaseModel):
     """Request body for transcription."""
     audio_url: str
-    language: str = "en"
+    language: str | None = None  # None detects it
 
 
 class TranscribeResponse(BaseModel):
     """Response from transcription."""
     transcript: str
-    confidence: float
+    confidence: float | None = None  # midad gives none
+    engine: str | None = None
     duration: float | None = None
     language: str | None = None
+    answer_language: str | None = None  # ar | en | mixed
 
 
 @router.post("/", response_model=TranscribeResponse)
 async def transcribe(request: TranscribeRequest):
-    """
-    get the audio url (for now we store in the disk, which will be the vm disk or we can get an external disk on cloud..)
-
-    return: 
-    transcript 
-    confidence 
-    duration 
-    language 
-        """
+    """422 when the recording is the problem, 503 when the engine is."""
+    ai_settings = await get_ai_settings(organization_var.get())
+    chosen = (ai_settings.get("speech") or {}).get("stt")
+    engine = ENGINES.get(chosen)
+    if chosen and not engine:
+        logger.warning("stt %s is not available for recordings, using %s", chosen, settings.STT_ENGINE)
     try:
-        result = await transcribe_audio(request.audio_url, request.language)
-        return TranscribeResponse(
-            transcript=result["transcript"],
-            confidence=result["confidence"],
-            duration=result.get("duration"),
-            language=result.get("language"),
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Transcription failed: {str(e)}")
+        result = await transcribe_audio(request.audio_url, request.language, engine)
+    except TranscriptionError as exc:
+        status = 503 if exc.code == "engine_unavailable" else 422
+        raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
+    return TranscribeResponse(**result)

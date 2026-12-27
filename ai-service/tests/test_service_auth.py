@@ -177,3 +177,7 @@ def test_cors_only_allows_known_origins(client):
     assert ok.headers["access-control-allow-origin"] == "http://localhost:5174"
     other = client.get("/health", headers={"Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in other.headers
+
+
+def test_webhook_secret_has_no_default():
+    assert type(settings).model_fields["WEBHOOK_SECRET"].is_required()

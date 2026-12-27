@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from config import settings
 
-from services.ollama import chat_completion
+from services.llm_client import chat_completion
 
 router = APIRouter()
 
@@ -351,7 +351,7 @@ async def run_critic(question: dict) -> tuple[float, str, list[dict]]:
     """Run the Critic Agent on a single question. Returns (score, feedback, checks)."""
     prompt = build_critic_prompt(question)
     try:
-        result = await chat_completion(messages=[{"role": "user", "content": prompt}], model=QUESTION_IMPORT_MODEL)
+        result = await chat_completion(messages=[{"role": "user", "content": prompt}], task="question_critic", model=QUESTION_IMPORT_MODEL)
         content = result["content"]
 
         score = 0.5  # Default uncertain
@@ -473,6 +473,7 @@ async def repair_questions_json(content: str) -> list[dict]:
     repaired = await chat_completion(
         messages=[{"role": "user", "content": repair_prompt}],
         model=QUESTION_IMPORT_MODEL,
+        task="question_generation",
     )
     return parse_questions_json(repaired["content"])
 
@@ -585,6 +586,7 @@ async def generate_rubric_yes_no_checks(question: dict) -> list[dict]:
             messages=[{"role": "user", "content": prompt}],
             response_format="json",
             model=QUESTION_IMPORT_MODEL,
+            task="question_generation",
         )
         try:
             payload = json.loads(result["content"])
@@ -758,6 +760,7 @@ async def generator_critic_pipeline(
     gen_result = await chat_completion(
         messages=[{"role": "user", "content": prompt}],
         model=QUESTION_IMPORT_MODEL,
+        task="question_generation",
     )
     try:
         raw_questions = parse_questions_json(gen_result["content"])
@@ -788,6 +791,7 @@ async def generator_critic_pipeline(
                     regen_result = await chat_completion(
                         messages=[{"role": "user", "content": regen_prompt}],
                         model=QUESTION_IMPORT_MODEL,
+                        task="question_generation",
                     )
                     regen_content = regen_result["content"].strip()
                     # Parse single object
@@ -1156,6 +1160,7 @@ async def refine_question(request: RefineQuestionRequest):
             messages=[{"role": "user", "content": prompt}],
             response_format="json",
             model=QUESTION_IMPORT_MODEL,
+            task="question_generation",
         )
         content = result.get("content", "").strip()
         content = re.sub(r"^```(?:json)?\s*", "", content)

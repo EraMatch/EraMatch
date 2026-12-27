@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from config import settings
-from services.ollama import chat_completion
+from services.llm_client import chat_completion
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ MAP_MODEL = settings.OLLAMA_GH_MAP_MODEL
 AUDIT_MODEL = settings.OLLAMA_GH_AUDIT_MODEL
 SYNTH_MODEL = settings.OLLAMA_GH_SYNTH_MODEL
 
-GITHUB_API = "https://api.github.com"
+GITHUB_API = settings.GITHUB_API_URL.rstrip("/")
 
 
 def _http_timeout() -> float:
@@ -523,7 +523,7 @@ async def _fetch_contributions_graphql(username: str, token: str) -> dict[str, A
 
     async with httpx.AsyncClient(timeout=_http_timeout()) as client:
         resp = await client.post(
-            "https://api.github.com/graphql",
+            f"{GITHUB_API}/graphql",
             json={"query": query, "variables": {"login": username, "from": from_date, "to": to_date}},
             headers=headers,
         )
@@ -701,6 +701,7 @@ async def _llm_json(prompt: str, model: str, stage: str = "unknown") -> Any:
     timeout_seconds = float(settings.OLLAMA_GH_STAGE_TIMEOUT_SECONDS)
     result = await chat_completion(
         messages=[{"role": "user", "content": prompt}],
+        task="github_analysis",
         model=model,
         timeout_seconds=timeout_seconds,
     )

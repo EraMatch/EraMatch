@@ -6,6 +6,7 @@ Environment variables and settings.
 
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 _ENV_FILE = Path(__file__).parent / ".env"
@@ -36,16 +37,12 @@ class Settings(BaseSettings):
 
     # Webhook
     BACKEND_WEBHOOK_URL: str = "http://127.0.0.1:8000/api/v1/webhooks/cv-parsed"
-    WEBHOOK_SECRET: str = (
-        "shared-secret-change-me"  # Same as AI_SERVICE_WEBHOOK_SECRET in backend
-    )
+    WEBHOOK_SECRET: str = Field(min_length=1)  # required, same value as the backend's
 
     # Ollama Cloud settings
     OLLAMA_HOST: str = "https://ollama.com"
     OLLAMA_LOCAL_HOST: str = "http://localhost:11434"
     OLLAMA_API_KEY: str = ""
-    NVIDIA_API_KEY: str = ""
-    NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
     OLLAMA_MODEL: str = "gemma3:4b-cloud"
     OLLAMA_QUESTION_IMPORT_MODEL: str = "gemma3:12b-cloud"
     OLLAMA_CV_PARSING_MODEL: str = "gemma3:12b-cloud"
@@ -56,6 +53,28 @@ class Settings(BaseSettings):
     OLLAMA_GH_STAGE_TIMEOUT_SECONDS: int = 180
     OLLAMA_MAX_CONCURRENT_CALLS: int = 4
     OLLAMA_CV_PARSE_TIMEOUT_SECONDS: int = 300
+
+    # llm client: nvidia first when a key is set, then ollama
+    NVIDIA_API_KEY: str = ""
+    NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
+    NVIDIA_MODEL: str = "qwen/qwen4-35b-a3b"
+    NVIDIA_GRADING_A_MODEL: str = "qwen/qwen4-35b-a3b"
+    NVIDIA_GRADING_B_MODEL: str = "z-ai/glm-5.3-flash"
+    OLLAMA_GRADING_A_MODEL: str = ""  # empty means OLLAMA_MODEL
+    OLLAMA_GRADING_B_MODEL: str = "gpt-oss:20b-cloud"  # other family than a
+    LLM_NVIDIA_RPM: int = 40
+    LLM_DAILY_CALL_LIMIT: int = 0  # per organization, 0 is no limit
+    LLM_RETRY_BASE_SECONDS: float = 1.0
+    LLM_TIMEOUT_SECONDS: float = 120
+    BACKEND_API_URL: str = "http://127.0.0.1:8000"
+
+    # engines, overridden per organization by the ai settings
+    OCR_ENGINE: str = "ocria-nano"  # ocria-nano | tesseract | none
+    STT_ENGINE: str = "midad"  # midad (arabic only, whisper otherwise) | whisper
+    MIDAD_MODEL_REPO: str = "ehabnegm/Midad"
+    MIDAD_MODEL_DIR: str = ""  # local copy, skips the download
+
+    GITHUB_API_URL: str = "https://api.github.com"
 
     # GitHub analysis runtime controls
     GH_ANALYSIS_HTTP_TIMEOUT_SECONDS: int = 30

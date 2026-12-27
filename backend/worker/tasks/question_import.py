@@ -461,11 +461,12 @@ def call_ai_generate(
     essay_easy_count: int = 0,
     essay_medium_count: int = 0,
     essay_hard_count: int = 0,
+    organization_id: str | None = None,
 ) -> dict:
     """POST to AI Service /question-import/generate"""
     resp = requests.post(
         f"{AI_SERVICE_URL}/question-import/generate",
-        headers=ai_service_headers(),
+        headers=ai_service_headers(organization_id),
         json={
             "raw_text": raw_text,
             "num_questions": num_questions,
@@ -489,11 +490,11 @@ def call_ai_generate(
     return resp.json()
 
 
-def call_ai_extract(raw_text: str) -> dict:
+def call_ai_extract(raw_text: str, organization_id: str | None = None) -> dict:
     """POST to AI Service /question-import/extract"""
     resp = requests.post(
         f"{AI_SERVICE_URL}/question-import/extract",
-        headers=ai_service_headers(),
+        headers=ai_service_headers(organization_id),
         json={"raw_text": raw_text},
         timeout=900,
     )
@@ -599,6 +600,7 @@ def run_question_import(
                 essay_easy_count=essay_easy_count,
                 essay_medium_count=essay_medium_count,
                 essay_hard_count=essay_hard_count,
+                organization_id=org_id,
             )
             questions = ai_result.get("questions", [])
             critic_stats = ai_result.get("critic_stats", {})
@@ -642,12 +644,12 @@ def run_question_import(
                 }
             else:
                 logger.info(f"[QuestionImport] job={job_id} spreadsheet template columns not detected, falling back to AI mapping")
-                ai_result = call_ai_extract(raw_text)
+                ai_result = call_ai_extract(raw_text, org_id)
                 questions = ai_result.get("questions", [])
                 critic_stats = ai_result.get("critic_stats", {})
         else:
             # "extraction" goes through extract endpoint
-            ai_result = call_ai_extract(raw_text)
+            ai_result = call_ai_extract(raw_text, org_id)
             questions = ai_result.get("questions", [])
             critic_stats = ai_result.get("critic_stats", {})
 

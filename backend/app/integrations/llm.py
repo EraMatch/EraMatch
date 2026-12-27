@@ -1,156 +1,126 @@
 """
-LLM Providers - LangChain-based wrapper for multiple LLM backends.
+model calls from the backend. every one goes through the ai service
+(POST /llm/complete), which picks the provider, retries and limits.
 
-Supported providers:
-- ollama: Ollama Cloud models (https://ollama.com/blog/cloud-models)
-- gemini: Google Gemini via LangChain
-- groq: Groq API (placeholder)
-
-Usage:
-    from app.integrations.llm import get_llm
-
-    llm = get_llm("gemini")  # or "ollama", "groq"
-    response = await llm.ainvoke("Hello, world!")
+    result = await complete("grading_a", messages, schema=SCHEMA)
+    llm = get_llm(task="question_generation")   # langchain chat model
 """
+from typing import Any, Literal
 
-from typing import Literal
+import httpx
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 
-
-# =============================================================================
-# PROVIDER FACTORY
-# =============================================================================
-
+# kept for callers that still name a provider; the ai service decides
 LLMProvider = Literal["ollama", "gemini", "groq", "openai"]
+
+TIMEOUT_SECONDS = 180
+
+
+class AIUnavailable(Exception):
+    """the ai service or every model behind it did not answer."""
+
+
+class AISameGrader(Exception):
+    """both graders resolve to one model, so there is no second opinion."""
+
+
+class AIInvalidOutput(Exception):
+    """a model answered but not in the asked shape."""
+
+
+def _request(task, messages, schema, organization_id, temperature, prompt_version) -> dict:
+    headers = ai_service_headers(organization_id)
+    body = {
+        "task": task,
+        "messages": messages,
+        "schema": schema,
+        "organization_id": str(organization_id) if organization_id else None,
+        "temperature": temperature,
+        "prompt_version": prompt_version,
+    }
+    url = f"{settings.AI_SERVICE_URL.rstrip('/')}/llm/complete"
+    return {"url": url, "json": body, "headers": headers}
+
+
+def _read(response: httpx.Response) -> dict:
+    if response.status_code == 409:
+        raise AISameGrader(response.text[:200])
+    if response.status_code == 502:
+        raise AIInvalidOutput(response.text[:200])
+    if response.status_code != 200:
+        raise AIUnavailable(f"ai service status code: {response.status_code}")
+    return response.json()
+
+
+async def complete(
+    task: str,
+    messages: list[dict],
+    schema: dict | None = None,
+    organization_id=None,
+    temperature: float | None = None,
+    prompt_version: str | None = None,
+) -> dict:
+    """returns {text, data, provider, model, prompt_version, usage}."""
+    request = _request(task, messages, schema, organization_id, temperature, prompt_version)
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
+            response = await client.post(**request)
+    except httpx.HTTPError as exc:
+        raise AIUnavailable(type(exc).__name__) from exc
+    return _read(response)
+
+
+_ROLES = {"human": "user", "ai": "assistant"}
+
+
+def _to_dicts(messages: list[BaseMessage]) -> list[dict]:
+    return [{"role": _ROLES.get(m.type, m.type), "content": m.content} for m in messages]
+
+
+class AIServiceChat(BaseChatModel):
+    task: str = "interviewer"
+    temperature: float | None = None
+    organization_id: str | None = None
+
+    @property
+    def _llm_type(self) -> str:
+        return "ai-service"
+
+    def _result(self, data: dict) -> ChatResult:
+        message = AIMessage(content=data["text"], response_metadata={"model_name": data["model"]})
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
+        request = _request(self.task, _to_dicts(messages), None, self.organization_id, self.temperature, None)
+        try:
+            with httpx.Client(timeout=TIMEOUT_SECONDS) as client:
+                response = client.post(**request)
+        except httpx.HTTPError as exc:
+            raise AIUnavailable(type(exc).__name__) from exc
+        return self._result(_read(response))
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
+        return self._result(
+            await complete(
+                self.task,
+                _to_dicts(messages),
+                organization_id=self.organization_id,
+                temperature=self.temperature,
+            )
+        )
 
 
 def get_llm(
     provider: LLMProvider = "gemini",
     model: str | None = None,
     temperature: float = 0.7,
+    task: str = "interviewer",
+    organization_id: str | None = None,
 ) -> BaseChatModel:
-    """
-    Get LLM instance for the specified provider.
-
-    Args:
-        provider: LLM provider name
-        model: Model name (uses default if not specified)
-        temperature: Sampling temperature
-
-    Returns:
-        LangChain chat model instance
-
-    Example:
-        llm = get_llm("gemini")
-        response = await llm.ainvoke("Summarize this CV...")
-    """
-    if provider == "ollama":
-        return _get_ollama_llm(model, temperature)
-    elif provider == "gemini":
-        return _get_gemini_llm(model, temperature)
-    elif provider == "groq":
-        return _get_groq_llm(model, temperature)
-    elif provider == "openai":
-        return _get_openai_llm(model, temperature)
-    else:
-        raise ValueError(f"Unknown LLM provider: {provider}")
-
-
-# =============================================================================
-# OLLAMA CLOUD
-# =============================================================================
-
-
-def _get_ollama_llm(model: str | None, temperature: float) -> BaseChatModel:
-    """
-    Ollama Cloud LLMs.
-
-    Models available via Ollama Cloud:
-    - deepseek-r1, llama3.3, qwen2.5, etc.
-
-    Requires: OLLAMA_API_KEY in .env
-    Docs: https://ollama.com/blog/cloud-models
-    """
-    from langchain_ollama import ChatOllama
-
-    return ChatOllama(
-        model=model or "llama3.2",
-        temperature=temperature,
-        base_url=settings.OLLAMA_BASE_URL,
-        # api_key loaded from OLLAMA_API_KEY env var automatically
-    )
-
-
-# =============================================================================
-# GOOGLE GEMINI
-# =============================================================================
-
-
-def _get_gemini_llm(model: str | None, temperature: float) -> BaseChatModel:
-    """Google Gemini via LangChain.
-
-    Models: gemini-1.5-flash, gemini-1.5-pro, gemini-2.0-flash
-
-    Requires: GOOGLE_API_KEY in .env
-
-    max_retries=0 disables all retry behavior. The google-genai SDK has
-    two retry layers: per-request (HttpRetryOptions) and client-level
-    (_async_retry). Setting max_retries=0 creates HttpRetryOptions(attempts=0)
-    which is coerced to 1 (= no retry) and overrides the client-level default
-    of 5 attempts. This prevents 60s+ exponential backoff delays on 429
-    quota errors, allowing our Ollama fallback to kick in immediately.
-    """
-    from langchain_google_genai import ChatGoogleGenerativeAI
-
-    return ChatGoogleGenerativeAI(
-        model=model or "gemini-2.5-flash-lite",
-        temperature=temperature,
-        google_api_key=settings.GOOGLE_API_KEY,
-        max_retries=0,
-    )
-
-
-# =============================================================================
-# GROQ (Placeholder)
-# =============================================================================
-
-
-def _get_groq_llm(model: str | None, temperature: float) -> BaseChatModel:
-    """
-    Groq API - Fast inference.
-
-    Models: llama-3.3-70b-versatile, mixtral-8x7b-32768
-
-    Requires: GROQ_API_KEY in .env
-    """
-    from langchain_groq import ChatGroq
-
-    return ChatGroq(
-        model=model or "llama-3.3-70b-versatile",
-        temperature=temperature,
-        groq_api_key=settings.GROQ_API_KEY,
-    )
-
-
-# =============================================================================
-# OPENAI (Placeholder)
-# =============================================================================
-
-
-def _get_openai_llm(model: str | None, temperature: float) -> BaseChatModel:
-    """
-    OpenAI API.
-
-    Models: gpt-4o, gpt-4o-mini
-
-    Requires: OPENAI_API_KEY in .env
-    """
-    from langchain_openai import ChatOpenAI
-
-    return ChatOpenAI(
-        model=model or "gpt-4o-mini",
-        temperature=temperature,
-        openai_api_key=settings.OPENAI_API_KEY,
-    )
+    """a langchain chat model. provider and model are ignored, see the ai settings."""
+    return AIServiceChat(task=task, temperature=temperature, organization_id=organization_id)

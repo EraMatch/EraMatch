@@ -47,7 +47,7 @@ graph TB
     
     C -->|POST /transcribe/| D
     E -->|transcript + confidence| C
-    C -->|POST /llm/evaluate| F
+    C -->|POST /llm/complete| F
     G -->|score + feedback| C
     C --> H[(Database)]
     
@@ -60,19 +60,22 @@ graph TB
 
 ## Services
 
-### 1. **Whisper Transcription** (`/transcribe/`)
-- **Model**: `faster-whisper` (small) - **Local inference** (CPU/GPU)
-- **Deployment**: Runs on AI-service server (downloads model on first use)
-- **Input**: Audio/video URL or base64
-- **Output**: Transcript, confidence, duration
-- **Performance**: ~8-12s for 120s video (CPU), ~3-5s (GPU)
+### 1. **Transcription** (`/transcribe/`)
+- **Engines**: `faster-whisper` (small) detects the language; Arabic answers go to [Midad](https://huggingface.co/ehabnegm/Midad) (ONNX, CPU)
+- **Setting**: `STT_ENGINE=midad|whisper`, or `speech.stt` in the organization's AI settings
+- **Output**: transcript, language, engine, duration, and Whisper's own confidence (none for Midad)
+- **Failures**: 422 when the recording is unreadable or has no speech, 503 when an engine does not load. There is no placeholder transcript.
 
-### 2. **LLM Evaluation** (`/llm/evaluate`)
-- **Model**: Gemma3 4B - **Cloud API** (Ollama Cloud)
-- **Deployment**: Hosted by Ollama (https://ollama.com)
-- **Input**: Transcript, question, reference answer
-- **Output**: Score (0-100), detailed feedback
-- **Performance**: ~2-4s per evaluation
+### 2. **Models** (`/llm/complete`)
+- One client, `services/llm_client.py`: NVIDIA (when `NVIDIA_API_KEY` is set), then Ollama
+- Retry, rate limit, daily limit per organization and cache for temperature 0
+- Grading uses two tasks (`grading_a`, `grading_b`) on different model families
+
+### 3. **CV text and OCR** (`/cv-parsing/extract-text`)
+- [LiteParse](https://github.com/run-llama/liteparse) reads the PDF; only pages without text go through OCR
+- **Setting**: `OCR_ENGINE=ocria-nano|tesseract`, or `ocr.engine` in the organization's AI settings
+- **Credit**: OCR by [OCRia-nano](https://huggingface.co/llamaindex/OCRia-nano) from LlamaIndex, under the OCRia-nano model licence (see the model page). It is not open source: commercial use is restricted above USD 2M revenue or funding, and in competing parsing services
+- 422 when a file is damaged, protected or has no readable text
 
 ---
 
@@ -176,7 +179,7 @@ OLLAMA_MODEL=gemma3:4b-cloud
 ```
 
 **Alternative Cloud Providers**:
-- OpenAI GPT-4: Modify `services/ollama.py` to use OpenAI SDK
+- NVIDIA: set `NVIDIA_API_KEY`; other OpenAI compatible servers: set `NVIDIA_BASE_URL`
 - Anthropic Claude: Use `anthropic` library
 - Google Gemini: Use `google-generativeai` library
 
@@ -296,22 +299,12 @@ async def process_item(data: str, background_tasks: BackgroundTasks):
 
 ---
 
-### `POST /llm/evaluate`
+### `POST /llm/complete`
 ```json
-{
-  "transcript": "I ensure code quality through...",
-  "question": "How do you ensure code quality?",
-  "reference_answer": "Testing, code review, CI/CD"
-}
+{"task": "grading_a", "messages": [{"role": "user", "content": "..."}], "schema": {"type": "object"}}
 ```
 
-**Response:**
-```json
-{
-  "score": 85.0,
-  "feedback": "Strong answer covering testing and review..."
-}
-```
+Returns `text`, `data`, `provider`, `model`, `prompt_version` and `usage`. 503 when no model answers, 502 when the reply does not match the schema.
 
 ---
 

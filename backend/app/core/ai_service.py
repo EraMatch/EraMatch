@@ -28,9 +28,13 @@ def get_service_key() -> str:
     return settings.AI_SERVICE_KEY
 
 
-def ai_service_headers() -> dict[str, str]:
+def ai_service_headers(organization_id=None) -> dict[str, str]:
     """Headers for backend and worker calls to the AI service."""
-    return {SERVICE_KEY_HEADER: get_service_key()}
+    headers = {SERVICE_KEY_HEADER: get_service_key()}
+    # picks the organization's ai settings. take it from the record, not the request
+    if organization_id:
+        headers["X-Organization-Id"] = str(organization_id)
+    return headers
 
 
 def create_proctoring_token(candidate_id: UUID | str) -> str:
