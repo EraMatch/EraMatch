@@ -2188,7 +2188,11 @@ class RecruiterService:
         recent_activity = []
         now = datetime.now(timezone.utc)
         for config, g_name, p_name in (await self.session.execute(q_activity)).all():
-            diff = now - (config.started_at or now)
+            # the column has no timezone, values are utc
+            started = config.started_at or now
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            diff = now - started
             hours = int(diff.total_seconds() / 3600)
             days = diff.days
             time_str = f"{hours} hours ago"
