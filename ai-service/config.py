@@ -60,9 +60,9 @@ class Settings(BaseSettings):
     # llm client: nvidia first when a key is set, then ollama
     NVIDIA_API_KEY: str = ""
     NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
-    NVIDIA_MODEL: str = "meta/llama-3.3-70b-instruct"
-    NVIDIA_GRADING_A_MODEL: str = "meta/llama-3.3-70b-instruct"
-    NVIDIA_GRADING_B_MODEL: str = "mistralai/mistral-small-3.1-24b-instruct"
+    NVIDIA_MODEL: str = "qwen/qwen4-35b-a3b"
+    NVIDIA_GRADING_A_MODEL: str = "qwen/qwen4-35b-a3b"
+    NVIDIA_GRADING_B_MODEL: str = "z-ai/glm-5.3-flash"
     OLLAMA_GRADING_A_MODEL: str = ""  # empty means OLLAMA_MODEL
     OLLAMA_GRADING_B_MODEL: str = "gpt-oss:20b-cloud"  # other family than a
     LLM_NVIDIA_RPM: int = 40
