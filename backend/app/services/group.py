@@ -3020,8 +3020,9 @@ class GroupService:
             self.session.add(profile)
 
             # 3. Send plaintext credentials via email (email + password + login URL)
+            status = "failed"
             try:
-                await EmailService.send_group_credentials_email(
+                status = await EmailService.send_group_credentials_email(
                     email=profile.email,
                     name=profile.full_name,
                     group_name=group.group_name,
@@ -3041,8 +3042,8 @@ class GroupService:
                 recipient_email=profile.email,
                 subject="EraMatch - Your New Group Credentials",
                 template_type="group_credentials",
-                status="sent",
-                sent_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                status=status,
+                sent_at=datetime.now(timezone.utc).replace(tzinfo=None) if status == "sent" else None,
             )
             self.session.add(email_log)
 

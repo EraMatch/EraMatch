@@ -308,3 +308,23 @@ async def test_an_offer_expires_after_seven_days(world):
         await results.respond_offer(world.db, person.profile, offer.id, True)
     await world.db.commit()
     assert (await world.db.get(Offer, offer.id)).status == "expired"
+
+
+@pytest.mark.parametrize("status", ["sent", "failed", "not_configured"])
+async def test_the_email_log_keeps_what_really_happened(world, monkeypatch, status):
+    from app.models import EmailLog
+
+    async def send(*args):
+        return status
+
+    person = await world.person(90)
+    await decide(world, [person], "rejected", "below the mark")
+    _, mails = await results.send_outcomes(world.db, world.hr, world.group, "assessment", [person.id])
+    await world.db.commit()
+    log = await world.db.get(EmailLog, mails[0].log_id)
+    assert (log.status, log.sent_at) == ("queued", None)
+
+    monkeypatch.setattr(results.EmailService, "send_email_async", staticmethod(send))
+    await results.deliver(mails)
+    await world.db.refresh(log)
+    assert log.status == status and bool(log.sent_at) == (status == "sent")

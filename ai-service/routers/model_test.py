@@ -12,6 +12,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from config import settings
+from services import llm_client
 
 router = APIRouter()
 
@@ -34,6 +35,11 @@ def _request(data: ModelTest) -> tuple[str, str, dict]:
 @router.get("/keys")
 async def keys_set():
     return {"nvidia": bool(settings.NVIDIA_API_KEY), "ollama": bool(settings.OLLAMA_API_KEY)}
+
+
+@router.get("/defaults")
+async def defaults():
+    return llm_client.default_models()
 
 
 SERVED_TTL = 10 * 60

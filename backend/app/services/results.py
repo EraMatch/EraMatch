@@ -17,11 +17,12 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.actor import person_id
 from app.core.exceptions import ForbiddenException, NotFoundException
+from app.db.session import async_session_factory
 from app.models import (
     AIInterviewConfig,
     ApplicationEvent,
@@ -76,6 +77,7 @@ class Mail:
     to: str
     subject: str
     body: str
+    log_id: UUID | None = None
 
 
 @dataclass
@@ -698,11 +700,30 @@ def _mail_body(name: str, *lines: str) -> str:
 
 
 async def deliver(mails: list[Mail]) -> None:
+    """call after the commit, the log rows must exist"""
+    done: dict[str, list[UUID]] = {}
     for mail in mails:
         try:
-            await EmailService.send_email_async(mail.subject, mail.to, mail.body)
+            status = await EmailService.send_email_async(mail.subject, mail.to, mail.body)
         except Exception:
             logger.exception("candidate email was not sent")
+            status = "failed"
+        if mail.log_id:
+            done.setdefault(status, []).append(mail.log_id)
+    if not done:
+        return
+    try:
+        async with async_session_factory() as session:
+            for status, ids in done.items():
+                await session.execute(
+                    update(EmailLog)
+                    .where(EmailLog.id.in_(ids))
+                    .values(status=status, sent_at=now() if status == "sent" else None)
+                )
+            await session.commit()
+    except Exception:
+        # the emails are out already, so the request must not fail
+        logger.exception("could not save the email status")
 
 
 def _notify(session: AsyncSession, app: CandidateApplication, person, stage_type: str, type: str, title: str, message: str) -> None:
@@ -719,16 +740,15 @@ def _notify(session: AsyncSession, app: CandidateApplication, person, stage_type
 
 
 def _log_mail(session: AsyncSession, app: CandidateApplication, mail: Mail, template: str) -> Mail:
-    session.add(
-        EmailLog(
-            organization_id=app.organization_id,
-            recipient_email=mail.to,
-            subject=mail.subject,
-            template_type=template,
-            status="sent",
-            sent_at=now(),
-        )
+    log = EmailLog(
+        organization_id=app.organization_id,
+        recipient_email=mail.to,
+        subject=mail.subject,
+        template_type=template,
+        status="queued",
     )
+    session.add(log)
+    mail.log_id = log.id
     return mail
 
 

@@ -37,6 +37,8 @@ def ai(monkeypatch):
     async def call(method, path, **kwargs):
         if path == "/model-test/served":
             return {"nvidia": tested.served}
+        if path == "/model-test/defaults":
+            return {"grading_a": "nvidia m1", "unknown": "x"}
         if path == "/model-test/keys":
             return {"nvidia": True, "ollama": False}
         tested.append(kwargs["json"]["model"])
@@ -159,6 +161,7 @@ def test_apply_history_rollback_and_isolation(client, world, ai):
     read = client.get(BASE, headers=mine.tech).json()
     assert read["settings"]["limits"] == {"daily_calls": 1}
     assert read["keys"] == {"nvidia": True, "ollama": False}
+    assert read["defaults"] == {"grading_a": "nvidia m1"}
 
     # the other organization sees and can undo nothing
     theirs = client.get(BASE, headers=other.tech).json()

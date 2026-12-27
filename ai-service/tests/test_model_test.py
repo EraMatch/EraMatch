@@ -83,3 +83,15 @@ def test_an_unreadable_list_is_unknown_and_not_cached(monkeypatch, response):
     model_test._served.clear()
     assert served(monkeypatch, lambda request: response) is None
     assert model_test._served == {}
+
+
+def test_defaults_follow_the_env_and_the_graders_differ(monkeypatch):
+    monkeypatch.setattr(settings, "NVIDIA_API_KEY", "k")
+    monkeypatch.setattr(settings, "NVIDIA_MODEL", "main")
+    monkeypatch.setattr(settings, "NVIDIA_GRADING_A_MODEL", "a")
+    monkeypatch.setattr(settings, "NVIDIA_GRADING_B_MODEL", "b")
+    shown = asyncio.run(model_test.defaults())
+    assert (shown["ranking"], shown["grading_a"], shown["grading_b"]) == ("nvidia main", "nvidia a", "nvidia b")
+    # both graders on one model is refused when grading, so no default is shown
+    monkeypatch.setattr(settings, "NVIDIA_GRADING_B_MODEL", "a")
+    assert "grading_b" not in asyncio.run(model_test.defaults())

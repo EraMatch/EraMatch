@@ -27,12 +27,12 @@ fast_mail = FastMail(conf)
 
 class EmailService:
     @staticmethod
-    async def send_email_async(subject: str, email_to: str, html_content: str):
-        """Core function to send an email."""
+    async def send_email_async(subject: str, email_to: str, html_content: str) -> str:
+        """returns sent, failed or not_configured. it never raises."""
         if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
             logger.warning(f"SMTP not fully configured. Simulating email to {email_to} with subject '{subject}'")
             # the body can hold passwords and reset links, so it is never logged
-            return
+            return "not_configured"
             
         message = MessageSchema(
             subject=subject,
@@ -44,8 +44,10 @@ class EmailService:
         try:
             await fast_mail.send_message(message)
             logger.info(f"Successfully sent email to {email_to}")
+            return "sent"
         except Exception as e:
             logger.error(f"Failed to send email to {email_to}: {str(e)}")
+            return "failed"
 
     @staticmethod
     async def send_welcome_email(email: str, name: str, role: str, temp_password: str, username: str | None = None):
@@ -80,7 +82,7 @@ class EmailService:
             </body>
         </html>
         """
-        await EmailService.send_email_async(subject, email, html)
+        return await EmailService.send_email_async(subject, email, html)
 
     @staticmethod
     async def send_reassignment_email(email: str, name: str, position_title: str):
@@ -97,7 +99,7 @@ class EmailService:
             </body>
         </html>
         """
-        await EmailService.send_email_async(subject, email, html)
+        return await EmailService.send_email_async(subject, email, html)
 
     @staticmethod
     async def send_stage_invitation_email(email: str, name: str, stage_title: str, group_id: str):
@@ -117,7 +119,7 @@ class EmailService:
             </body>
         </html>
         """
-        await EmailService.send_email_async(subject, email, html)
+        return await EmailService.send_email_async(subject, email, html)
 
     @staticmethod
     async def send_password_reset_email(email: str, name: str, reset_link: str):
@@ -135,7 +137,7 @@ class EmailService:
             </body>
         </html>
         """
-        await EmailService.send_email_async(subject, email, html)
+        return await EmailService.send_email_async(subject, email, html)
 
     @staticmethod
     async def send_rejection_email(email: str, name: str, position_title: str):
@@ -153,7 +155,7 @@ class EmailService:
             </body>
         </html>
         """
-        await EmailService.send_email_async(subject, email, html)
+        return await EmailService.send_email_async(subject, email, html)
 
     @staticmethod
     async def send_custom_offer_email(email: str, name: str, subject: str, raw_body: str):
@@ -167,7 +169,7 @@ class EmailService:
             </body>
         </html>
         """
-        await EmailService.send_email_async(subject, email, html)
+        return await EmailService.send_email_async(subject, email, html)
 
     @staticmethod
     async def send_offer_email(email: str, name: str, position_title: str):
@@ -185,7 +187,7 @@ class EmailService:
             </body>
         </html>
         """
-        await EmailService.send_email_async(subject, email, html)
+        return await EmailService.send_email_async(subject, email, html)
 
     @staticmethod
     async def send_group_credentials_email(
@@ -219,4 +221,4 @@ class EmailService:
             </body>
         </html>
         """
-        await EmailService.send_email_async(subject, email, html)
+        return await EmailService.send_email_async(subject, email, html)
