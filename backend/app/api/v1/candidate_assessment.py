@@ -5,7 +5,7 @@ Handles the technical assessment flow:
 - Get assessment config (questions)
 - Start assessment session (select questions per section, create snapshots)
 - Save individual answers (auto-grade MCQ)
-- Run code (via Judge0 CE)
+- Run code (in an isolated sandbox)
 - Submit final assessment
 
 Tables used (actual DB schema on gcdvpmqmwagusenewrie):
@@ -26,8 +26,6 @@ from datetime import datetime, timezone
 import os
 from uuid import UUID, uuid4
 import asyncio
-import subprocess
-import tempfile
 import time as time_module
 import httpx
 from fastapi import APIRouter, HTTPException, BackgroundTasks
@@ -36,12 +34,13 @@ from fastapi import UploadFile, File, Form
 from sqlalchemy import text, bindparam
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import UUID as pgUUID, JSONB
-from app.schemas.candidate_questions import CandidateQuestion, CandidateSection, is_hidden_case
+from app.schemas.candidate_questions import CandidateQuestion, CandidateSection
 from app.api.deps import CurrentCandidate, DbSession
 from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 from app.core.integrity_metrics import integrity_metrics
 from app.db.session import async_session_factory
+from app.services import code_runner
 
 
 logger = logging.getLogger(__name__)
@@ -55,6 +54,8 @@ from app.core.integrity import (
 )
 
 router = APIRouter(prefix="/assessment", tags=["Candidate Assessment"])
+
+CODE_RUNNER_UNAVAILABLE = "Code runner is unavailable right now. Your attempt was not counted."
 
 
 # =============================================================================
@@ -2169,100 +2170,32 @@ async def run_code(
     request: RunCodeRequest,
     candidate: CurrentCandidate,
 ):
-    """
-    Execute code locally (for Python and Javascript/Node).
-    Uses subprocess.run via asyncio.to_thread for Windows compatibility
-    (asyncio.create_subprocess_exec raises NotImplementedError on Windows).
-    """
-    import asyncio
-    import subprocess
-    import tempfile
-    import os
-    import time as time_module
-
-    language = request.language.lower()
-
-    # We only securely support Python and JS in this basic local wrapper
-    if language not in ["python", "python3", "javascript", "js", "node"]:
+    """Run the candidate's code once in the sandbox."""
+    if request.language.lower() not in code_runner.LANGUAGES:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported language: {request.language}. Local sandbox only supports python/javascript."
+            detail=f"Unsupported language: {request.language}. Only python/javascript are supported."
         )
 
-    # Determine execution command and file extension
-    if language in ["python", "python3"]:
-        cmd = ["python"]
-        ext = ".py"
-    else:
-        cmd = ["node"]
-        ext = ".js"
+    logger.info("[run-code] lang=%s candidate=%s code_len=%d",
+                request.language, candidate.candidate_id, len(request.code))
 
-    # Write code to a temporary file
-    with tempfile.NamedTemporaryFile(suffix=ext, delete=False, mode="w", encoding="utf-8") as f:
-        f.write(request.code)
-        temp_file_path = f.name
+    result = await asyncio.to_thread(
+        code_runner.run, request.language, request.code, [request.stdin or ""]
+    )
+    if result.status == "sandbox_error":
+        raise HTTPException(status_code=503, detail=CODE_RUNNER_UNAVAILABLE)
 
-    def _run_subprocess():
-        """Blocking subprocess call — runs in a thread."""
-        stdin_data = request.stdin if request.stdin else None
-        start = time_module.perf_counter()
-        try:
-            result = subprocess.run(
-                [*cmd, temp_file_path],
-                input=stdin_data,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            elapsed = round(time_module.perf_counter() - start, 3)
-            return {
-                "stdout": result.stdout or "",
-                "stderr": result.stderr or "",
-                "returncode": result.returncode,
-                "time": str(elapsed),
-                "timed_out": False,
-            }
-        except subprocess.TimeoutExpired:
-            elapsed = round(time_module.perf_counter() - start, 3)
-            return {
-                "stdout": "",
-                "stderr": "Execution timed out (10s limit).",
-                "returncode": -1,
-                "time": str(elapsed),
-                "timed_out": True,
-            }
-
-    logger.info("[run-code] lang=%s candidate=%s code_len=%d", language, candidate.candidate_id, len(request.code))
-
-    try:
-        result = await asyncio.to_thread(_run_subprocess)
-
-        if result["timed_out"]:
-            logger.warning("[run-code] TLE lang=%s candidate=%s", language, candidate.candidate_id)
-            return RunCodeResponse(
-                stdout="",
-                stderr=result["stderr"],
-                compile_output="",
-                status="Time Limit Exceeded",
-                time=result["time"],
-                memory=None,
-            )
-
-        status_desc = "Accepted" if result["returncode"] == 0 else "Runtime Error"
-        logger.info("[run-code] %s lang=%s time=%ss candidate=%s stderr=%s",
-                    status_desc, language, result["time"], candidate.candidate_id,
-                    result["stderr"][:200] if result["stderr"] else "")
-        return RunCodeResponse(
-            stdout=result["stdout"],
-            stderr=result["stderr"],
-            compile_output="",
-            status=status_desc,
-            time=result["time"],
-            memory=None,
-        )
-    finally:
-        if os.path.exists(temp_file_path):
-            os.remove(temp_file_path)
+    out = result.outputs[0]
+    status_desc = {"ok": "Accepted", "timeout": "Time Limit Exceeded"}.get(out.status, "Runtime Error")
+    return RunCodeResponse(
+        stdout=out.output,
+        stderr=out.error,
+        compile_output="",
+        status=status_desc,
+        time=str(out.time_s),
+        memory=None,
+    )
 
 
 
@@ -2360,361 +2293,38 @@ async def run_tests(
         )
 
     # 4. Run code against ALL test cases
-    language = request.language.lower()
-    if language in ["python", "python3"]:
-        ext = ".py"
-        is_python = True
-    elif language in ["javascript", "js", "node"]:
-        ext = ".js"
-        is_python = False
-    else:
+    if request.language.lower() not in code_runner.LANGUAGES:
         raise HTTPException(status_code=400, detail=f"Unsupported language: {request.language}")
 
-    # Create the candidate's code file
-    with tempfile.NamedTemporaryFile(suffix=ext, delete=False, mode="w", encoding="utf-8") as f:
-        f.write(request.code)
-        temp_file_path = f.name
+    logger.info("[run-tests] session=%s question=%s lang=%s tests=%d candidate=%s",
+                request.session_id, request.question_id, request.language, len(test_cases), candidate.candidate_id)
 
-    visible_results = []
-    hidden_passed = 0
-    hidden_total = 0
-    all_passed = True
-
-    def _extract_function_name_python(code: str) -> str | None:
-        """Extract function name from Python code (def function_name(...))."""
-        import re
-        match = re.search(r'def\s+(\w+)\s*\(', code)
-        return match.group(1) if match else None
-
-    def _extract_function_name_js(code: str) -> str | None:
-        """Extract function name from JS code (function name(...) or const name = (...) =>)."""
-        import re
-        # Try function declaration
-        match = re.search(r'function\s+(\w+)\s*\(', code)
-        if match:
-            return match.group(1)
-        # Try arrow function or const
-        match = re.search(r'(?:const|let|var)\s+(\w+)\s*=\s*(?:\([^)]*\)|[^=])\s*=>', code)
-        if match:
-            return match.group(1)
-        return None
-
-    def _run_test_case_py(candidate_code: str, func_name: str, test_input: str, expected: str) -> dict:
-        """Run a single test case for Python - executes code and calls function."""
-        import ast
-        import json
-        import inspect
-
-        start = time_module.perf_counter()
-
-        parsed_input = test_input
-
-        # Indent candidate code so it lives inside a try/except that swallows
-        # EOFError from any input() driver calls in the starter template.
-        indented_code = '\n'.join('    ' + line for line in candidate_code.splitlines())
-
-        # Build judge wrapper with smart argument unpacking
-        judge_code = f'''
-import sys
-import json
-import ast
-import inspect
-
-# Candidate's code (wrapped so driver input() calls don't block the judge)
-try:
-{indented_code}
-except (EOFError, StopIteration):
-    pass  # starter-template driver code consumed; function definition survived
-
-# Parse the test input
-try:
-    test_input = ast.literal_eval({repr(parsed_input)})
-except:
-    test_input = {repr(parsed_input)}
-
-# Get the function
-func = locals().get({repr(func_name)})
-if func is None:
-    print("ERROR:FUNCTION_NOT_FOUND", file=sys.stderr)
-    sys.exit(1)
-
-# Smart argument unpacking:
-# - If input is a dict AND function has multiple params → unpack as kwargs
-# - If input is a list → unpack as positional args
-# - Otherwise → pass as single argument
-try:
-    sig = inspect.signature(func)
-    params = [p for p in sig.parameters.values()
-              if p.default == inspect.Parameter.empty
-              and p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)]
-    param_count = len(params)
-
-    if isinstance(test_input, dict) and param_count > 1:
-        result = func(**test_input)
-    elif isinstance(test_input, list) and param_count > 1:
-        result = func(*test_input)
-    else:
-        result = func(test_input)
-
-    # Convert result to comparable format
-    if isinstance(result, (list, dict)):
-        result_str = json.dumps(result, sort_keys=True)
-        # Use ast.literal_eval for expected (handles Python dict repr with single quotes)
-        expected_val = ast.literal_eval({repr(expected)})
-        expected_str = json.dumps(expected_val, sort_keys=True)
-        print(result_str)
-        sys.exit(0 if result_str == expected_str else 1)
-    else:
-        result_str = str(result)
-        expected_str = {repr(expected)}
-        print(result_str)
-        sys.exit(0 if result_str == expected_str else 1)
-except Exception as e:
-    print(f"ERROR:{{e}}", file=sys.stderr)
-    sys.exit(1)
-'''
-        
-        with tempfile.NamedTemporaryFile(suffix='.py', delete=False, mode='w', encoding='utf-8') as f:
-            f.write(judge_code)
-            judge_path = f.name
-        
-        try:
-            result = subprocess.run(
-                ['python', judge_path],
-                input='',
-                capture_output=True, text=True, timeout=10,
-            )
-            elapsed = round(time_module.perf_counter() - start, 3)
-            
-            stdout = result.stdout.strip()
-            stderr = result.stderr.strip()
-            
-            if 'ERROR:FUNCTION_NOT_FOUND' in stderr:
-                return {
-                    "passed": False,
-                    "actual": "Function not found in your code",
-                    "expected": expected,
-                    "error": stderr,
-                    "time": str(elapsed)
-                }
-            elif result.returncode == 0:
-                return {
-                    "passed": True,
-                    "actual": stdout,
-                    "expected": expected,
-                    "time": str(elapsed)
-                }
-            else:
-                return {
-                    "passed": False,
-                    "actual": stdout if stdout else "Wrong output",
-                    "expected": expected,
-                    "error": stderr if stderr else None,
-                    "time": str(elapsed)
-                }
-        except subprocess.TimeoutExpired:
-            return {
-                "passed": False,
-                "actual": "",
-                "expected": expected,
-                "error": "Time limit exceeded (10s)",
-                "time": "10.0"
-            }
-        finally:
-            if os.path.exists(judge_path):
-                os.remove(judge_path)
-
-    def _run_test_case_js(candidate_code: str, func_name: str, test_input: str, expected: str) -> dict:
-        """Run a single test case for JavaScript - executes code and calls function."""
-        start = time_module.perf_counter()
-        
-        # Build judge wrapper
-        # Pass the test input as a JSON string and parse it in JS
-        judge_code = f'''
-// Candidate's code
-{candidate_code}
-
-// Test input - parse from JSON string
-const test_input_str = {repr(test_input)};
-let test_input;
-try {{
-    test_input = JSON.parse(test_input_str);
-}} catch (e) {{
-    // If JSON parse fails, try evaluating as JS literal
-    try {{
-        test_input = eval(test_input_str);
-    }} catch (e2) {{
-        test_input = test_input_str;
-    }}
-}}
-
-// Get the function
-const func = eval({repr(func_name)});
-if (typeof func !== 'function') {{
-    console.error('ERROR:FUNCTION_NOT_FOUND');
-    process.exit(1);
-}}
-
-try {{
-    let result;
-    if (Array.isArray(test_input)) {{
-        result = func(...test_input);
-    }} else if (typeof test_input === 'object' && test_input !== null) {{
-        result = func({{...test_input}});
-    }} else {{
-        result = func(test_input);
-    }}
-    
-    // Convert result to comparable format
-    const resultStr = JSON.stringify(result);
-    const expectedStr = JSON.stringify(JSON.parse({repr(expected)}));
-    
-    console.log(resultStr);
-    process.exit(resultStr === expectedStr ? 0 : 1);
-}} catch (e) {{
-    console.error('ERROR:' + e.message);
-    process.exit(1);
-}}
-'''
-        
-        with tempfile.NamedTemporaryFile(suffix='.js', delete=False, mode='w', encoding='utf-8') as f:
-            f.write(judge_code)
-            judge_path = f.name
-        
-        try:
-            result = subprocess.run(
-                ['node', judge_path],
-                capture_output=True, text=True, timeout=10,
-            )
-            elapsed = round(time_module.perf_counter() - start, 3)
-            
-            stdout = result.stdout.strip()
-            stderr = result.stderr.strip()
-            
-            if 'ERROR:FUNCTION_NOT_FOUND' in stderr:
-                return {
-                    "passed": False,
-                    "actual": "Function not found in your code",
-                    "expected": expected,
-                    "error": stderr,
-                    "time": str(elapsed)
-                }
-            elif result.returncode == 0:
-                return {
-                    "passed": True,
-                    "actual": stdout,
-                    "expected": expected,
-                    "time": str(elapsed)
-                }
-            else:
-                return {
-                    "passed": False,
-                    "actual": stdout if stdout else "Wrong output",
-                    "expected": expected,
-                    "error": stderr if stderr else None,
-                    "time": str(elapsed)
-                }
-        except subprocess.TimeoutExpired:
-            return {
-                "passed": False,
-                "actual": "",
-                "expected": expected,
-                "error": "Time limit exceeded (10s)",
-                "time": "10.0"
-            }
-        finally:
-            if os.path.exists(judge_path):
-                os.remove(judge_path)
-
-    def _run_simple_stdin(candidate_file: str, stdin_data: str, expected: str) -> dict:
-        """Run code with stdin input (legacy support for simple I/O)."""
-        start = time_module.perf_counter()
-        try:
-            result = subprocess.run(
-                ['python' if is_python else 'node', candidate_file],
-                input=stdin_data,
-                capture_output=True, text=True, timeout=10,
-            )
-            elapsed = round(time_module.perf_counter() - start, 3)
-            return {
-                "passed": result.stdout.strip() == expected,
-                "actual": result.stdout.strip(),
-                "expected": expected,
-                "error": result.stderr if result.stderr else None,
-                "time": str(elapsed)
-            }
-        except subprocess.TimeoutExpired:
-            return {
-                "passed": False,
-                "actual": "",
-                "expected": expected,
-                "error": "Time limit exceeded",
-                "time": "10.0"
-            }
-
-    # Extract function name — prefer stored config, regex only as fallback
-    func_name = q_config.get("function_name") or (
-        _extract_function_name_python(request.code) if is_python
-        else _extract_function_name_js(request.code)
+    grade = await asyncio.to_thread(
+        code_runner.grade_code, request.language, request.code, test_cases, q_config.get("function_name")
     )
-    
-    logger.info("[run-tests] session=%s question=%s lang=%s func=%s tests=%d candidate=%s",
-                request.session_id, request.question_id, language, func_name, len(test_cases), candidate.candidate_id)
+    if grade.status == "grading_failed":
+        raise HTTPException(status_code=503, detail=CODE_RUNNER_UNAVAILABLE)
 
-    try:
-        for i, tc in enumerate(test_cases):
-            test_input = tc.get("input", "")
-            # Prefer 'expected' (new schema), fall back to 'expected_output' (legacy)
-            raw_expected = tc.get("expected") or tc.get("expected_output") or ""
-            expected = str(raw_expected).strip()
-            is_hidden = is_hidden_case(tc)
-
-            # Use function-based execution if we can extract function name
-            if func_name:
-                if is_python:
-                    test_result = await asyncio.to_thread(_run_test_case_py, request.code, func_name, test_input, expected)
-                else:
-                    test_result = await asyncio.to_thread(_run_test_case_js, request.code, func_name, test_input, expected)
-            else:
-                # Fall back to simple stdin for legacy support
-                test_result = await asyncio.to_thread(_run_simple_stdin, temp_file_path, test_input, expected)
-
-            passed = test_result["passed"]
-            logger.info("[run-tests] tc=%d/%d hidden=%s passed=%s actual=%r expected=%r err=%s time=%s",
-                        i + 1, len(test_cases), is_hidden, passed,
-                        test_result.get("actual", "")[:80], expected[:80],
-                        test_result.get("error", "")[:120] if test_result.get("error") else "",
-                        test_result.get("time", ""))
-            if not passed:
-                all_passed = False
-
-            if is_hidden:
-                hidden_total += 1
-                if passed:
-                    hidden_passed += 1
-            else:
-                visible_results.append({
-                    "passed": passed,
-                    "expected": test_result["expected"],
-                    "actual": test_result["actual"],
-                    "error": test_result.get("error"),
-                    "time": test_result["time"],
-                })
-    finally:
-        if os.path.exists(temp_file_path):
-            os.remove(temp_file_path)
+    visible_results = [
+        {
+            "passed": c.passed,
+            "expected": c.expected,
+            "actual": c.actual,
+            "error": c.error,
+            "time": str(c.time_s),
+        }
+        for c in grade.cases if not c.hidden
+    ]
+    hidden_total = sum(c.hidden for c in grade.cases)
+    hidden_passed = sum(c.hidden and c.passed for c in grade.cases)
+    graded = grade.status == "graded"
+    all_passed = graded and all(c.passed for c in grade.cases)
 
     # 5. Increment attempt count and save
-    new_attempt = current_attempt + 1
-    visible_passed = len([r for r in visible_results if r["passed"]])
-    visible_total = len(visible_results)
-    # Score only on hidden tests (visible tests are feedback-only).
-    # Fall back to visible tests if the question has none hidden.
-    if hidden_total > 0:
-        score_ratio = hidden_passed / hidden_total
-    else:
-        score_ratio = visible_passed / visible_total if visible_total > 0 else 0
-    points_earned = round(q_points * score_ratio, 2)
+    new_attempt = current_attempt + 1 if graded else current_attempt
+    score_ratio = grade.score_ratio
+    points_earned = round(q_points * score_ratio, 2) if graded else None
+    is_correct = all_passed if graded else None
 
     answer_data = {
         "code": request.code,
@@ -2726,6 +2336,8 @@ try {{
         "all_passed": all_passed,
         "score_ratio": score_ratio,
     }
+    if not graded:
+        answer_data.update(grading_status=grade.status, grading_error=grade.error)
 
     if existing_answer:
         await session.execute(
@@ -2742,7 +2354,7 @@ try {{
             ),
             {
                 "answer_data": answer_data,
-                "is_correct": all_passed,
+                "is_correct": is_correct,
                 "points_earned": points_earned,
                 "answer_id": existing_answer["answer_id"],
             }
@@ -2771,7 +2383,7 @@ try {{
                 "session_id": UUID(request.session_id),
                 "question_id": UUID(request.question_id),
                 "answer_data": answer_data,
-                "is_correct": all_passed,
+                "is_correct": is_correct,
                 "points_earned": points_earned,
                 "points_max": q_points,
                 "assignment_id": assignment_id,
@@ -2787,7 +2399,10 @@ try {{
         all_passed=all_passed,
         hidden_passed=hidden_passed,
         hidden_total=hidden_total,
-        message=f"Attempt {new_attempt}/{max_attempts}. {'All tests passed!' if all_passed else 'Some tests failed.'}",
+        message=(
+            f"Attempt {new_attempt}/{max_attempts}. {'All tests passed!' if all_passed else 'Some tests failed.'}"
+            if graded else "This question has no automatic tests. Your code was saved for review."
+        ),
     )
 
 
@@ -2798,20 +2413,16 @@ async def auto_grade_answers(session_id: UUID, db_session):
     Grade all ungraded essay and coding answers for a session.
 
     - Essay: calls AI service /evaluate/grade-essay
-    - Coding: runs code against hidden test cases via subprocess
+    - Coding: runs code against hidden test cases in the sandbox
+
+    Returns "grading_failed" or "needs_review" when an answer got no score, else None.
 
     Updates candidate_answers.points_earned and answer_data.ai_feedback in place.
 
     Design: fetch rows → commit (release DB) → grade all in memory → batch UPDATE.
-    The DB session is never held idle during AI/subprocess calls, preventing
+    The DB session is never held idle during AI/sandbox calls, preventing
     idle_in_transaction timeouts on long essay-grading sessions.
     """
-    import asyncio
-    import subprocess
-    import tempfile
-    import os
-    import time as time_module
-
     # 1. Fetch ungraded rows then release the DB transaction immediately.
     ungraded = await db_session.execute(
         text("""
@@ -2837,13 +2448,14 @@ async def auto_grade_answers(session_id: UUID, db_session):
         logger.info(f"[auto_grade] No ungraded answers for session {session_id}")
         return
 
-    # Commit now so the DB connection is free while AI/subprocess calls run.
+    # Commit now so the DB connection is free while AI/sandbox calls run.
     await db_session.commit()
 
     logger.info(f"[auto_grade] Grading {len(rows)} ungraded answer(s) for session {session_id}")
 
     # 2. Grade every answer in memory — no DB held during this phase.
     grades: list[tuple] = []  # (answer_id, points_earned, updated_data)
+    unresolved: set[str] = set()
 
     for row in rows:
         answer_id = row["answer_id"]
@@ -2978,233 +2590,49 @@ async def auto_grade_answers(session_id: UUID, db_session):
                     points_earned = round(points_max * 0.5, 2)
                     feedback_data = {"ai_feedback": f"AI grading error – partial credit assigned. Error: {str(e)[:100]}"}
 
-        # ── CODING GRADING (via test case execution) ──────────────────
+        # ── CODING GRADING (sandboxed test execution) ─────────────────
         elif q_type == "coding":
-            code = answer_data.get("code", "")
-            language = answer_data.get("language", q_config.get("language", "python")).lower()
-            test_cases = q_config.get("test_cases", correct_answer.get("test_cases", []))
-
-            if not test_cases:
-                # No test cases – give full credit if code was written
-                points_earned = float(points_max) if code.strip() else 0.0
-                feedback_data = {"ai_feedback": "No test cases available – full credit for submission."}
-                logger.info(f"[auto_grade] Coding {answer_id}: no test cases, pts={points_earned}")
-            else:
-                import re
-                
-                # Extract function name from candidate code
-                def _extract_py(code_str):
-                    match = re.search(r'def\s+(\w+)\s*\(', code_str)
-                    return match.group(1) if match else None
-                
-                def _extract_js(code_str):
-                    match = re.search(r'function\s+(\w+)\s*\(', code_str)
-                    if match: return match.group(1)
-                    match = re.search(r'(?:const|let|var)\s+(\w+)\s*=\s*(?:\([^)]*\)|[^=])\s*=>', code_str)
-                    return match.group(1) if match else None
-                
-                func_name = _extract_py(code) if language in ["python", "python3"] else _extract_js(code)
-                
-                passed = 0
-                total = len(test_cases)
-                test_results = []
-
-                if language in ["python", "python3"]:
-                    ext = ".py"
-                    is_py = True
-                elif language in ["javascript", "js", "node"]:
-                    ext = ".js"
-                    is_py = False
-                else:
-                    ext = ".py"
-                    is_py = True
-
-                with tempfile.NamedTemporaryFile(suffix=ext, delete=False, mode="w", encoding="utf-8") as f:
-                    f.write(code)
-                    temp_path = f.name
-
-                try:
-                    for i, tc in enumerate(test_cases):
-                        tc_input = tc.get("input", "")
-                        # Test cases are stored with key "expected" (QB/seed flow),
-                        # but legacy data may use "expected_output" or "output".
-                        expected_output = (
-                            tc.get("expected")
-                            or tc.get("expected_output")
-                            or tc.get("output")
-                            or ""
-                        )
-                        if isinstance(expected_output, str):
-                            expected_output = expected_output.strip()
-                        else:
-                            expected_output = str(expected_output).strip()
-
-                        if func_name and is_py:
-                            # Use function-based judge for Python
-                            judge_code = f'''
-import sys
-import json
-import ast
-
-# Candidate's code
-{code}
-
-# Parse test input: newline-separated positional args (LeetCode format)
-# e.g. "[2,7,11,15]\\n9" → args = [[2,7,11,15], 9]
-_raw_input = {repr(tc_input)}
-_lines = [ln for ln in _raw_input.strip().split("\\n") if ln.strip()]
-_args = []
-for _ln in _lines:
-    try:
-        _args.append(ast.literal_eval(_ln))
-    except Exception:
-        _args.append(_ln)
-
-func = globals().get({repr(func_name)})
-if func is None:
-    print("ERROR:FUNCTION_NOT_FOUND", file=sys.stderr)
-    sys.exit(1)
-
-try:
-    result = func(*_args) if len(_args) != 1 else func(_args[0])
-
-    _expected_raw = {repr(expected_output)}
-    if isinstance(result, (list, dict)):
-        result_str = json.dumps(result, sort_keys=True)
-        try:
-            expected_str = json.dumps(json.loads(_expected_raw), sort_keys=True)
-        except Exception:
-            expected_str = _expected_raw.strip()
-        print(result_str)
-        sys.exit(0 if result_str == expected_str else 1)
-    else:
-        result_str = str(result)
-        expected_str = _expected_raw.strip()
-        print(result_str)
-        sys.exit(0 if result_str == expected_str else 1)
-except Exception as e:
-    print(f"ERROR:{{e}}", file=sys.stderr)
-    sys.exit(1)
-'''
-                            with tempfile.NamedTemporaryFile(suffix='.py', delete=False, mode='w', encoding='utf-8') as fj:
-                                fj.write(judge_code)
-                                judge_path = fj.name
-                            
-                            try:
-                                result = subprocess.run(['python', judge_path], capture_output=True, text=True, timeout=10)
-                                stdout = result.stdout.strip()
-                                stderr = result.stderr.strip()
-                                tc_passed = result.returncode == 0
-                                error = stderr if 'ERROR:' in stderr else None
-                            finally:
-                                if os.path.exists(judge_path):
-                                    os.remove(judge_path)
-                        elif func_name and not is_py:
-                            # Use function-based judge for JavaScript
-                            judge_code = f'''
-// Candidate's code
-{code}
-
-// Parse test input: newline-separated args (LeetCode format)
-const _rawInput = {repr(tc_input)};
-const _lines = _rawInput.trim().split("\\n").filter(l => l.trim());
-const _args = _lines.map(l => {{
-    try {{ return JSON.parse(l); }} catch(e) {{
-        try {{ return eval(l); }} catch(e2) {{ return l; }}
-    }}
-}});
-
-const func = eval({repr(func_name)});
-if (typeof func !== 'function') {{
-    console.error('ERROR:FUNCTION_NOT_FOUND');
-    process.exit(1);
-}}
-
-try {{
-    const result = _args.length === 1 ? func(_args[0]) : func(..._args);
-    const resultStr = JSON.stringify(result);
-    let expectedStr;
-    try {{ expectedStr = JSON.stringify(JSON.parse({repr(expected_output)})); }}
-    catch(e) {{ expectedStr = {repr(expected_output)}.trim(); }}
-
-    console.log(resultStr);
-    process.exit(resultStr === expectedStr ? 0 : 1);
-}} catch (e) {{
-    console.error('ERROR:' + e.message);
-    process.exit(1);
-}}
-'''
-                            with tempfile.NamedTemporaryFile(suffix='.js', delete=False, mode='w', encoding='utf-8') as fj:
-                                fj.write(judge_code)
-                                judge_path = fj.name
-                            
-                            try:
-                                result = subprocess.run(['node', judge_path], capture_output=True, text=True, timeout=10)
-                                stdout = result.stdout.strip()
-                                stderr = result.stderr.strip()
-                                tc_passed = result.returncode == 0
-                                error = stderr if 'ERROR:' in stderr else None
-                            finally:
-                                if os.path.exists(judge_path):
-                                    os.remove(judge_path)
-                        else:
-                            # Fall back to stdin for legacy questions
-                            def _run_stdin(path, stdin_data):
-                                try:
-                                    result = subprocess.run(
-                                        ['python' if is_py else 'node', path],
-                                        input=stdin_data,
-                                        capture_output=True,
-                                        text=True,
-                                        timeout=10,
-                                    )
-                                    return result.stdout.strip(), result.stderr.strip(), result.returncode
-                                except subprocess.TimeoutExpired:
-                                    return "", "Timeout", -1
-                            
-                            stdout, stderr, rc = await asyncio.to_thread(_run_stdin, temp_path, tc_input)
-                            tc_passed = (rc == 0 and stdout == expected_output)
-                            error = stderr if stderr else None
-
-                        if tc_passed:
-                            passed += 1
-                        test_results.append({
-                            "test_case": i + 1,
-                            "passed": tc_passed,
-                            "expected": str(expected_output)[:100],
-                            "actual": stdout[:100] if stdout else "",
-                            "error": error[:100] if error else None,
-                        })
-
-                finally:
-                    if os.path.exists(temp_path):
-                        os.remove(temp_path)
-
-                # Score on hidden tests only; fall back to visible if none exist.
-                hidden_results = [r for r in test_results if test_cases[r["test_case"] - 1].get("is_hidden") or test_cases[r["test_case"] - 1].get("isHidden")]
-                hidden_passed = sum(1 for r in hidden_results if r["passed"])
-                hidden_total = len(hidden_results)
-                visible_results = [r for r in test_results if r not in hidden_results]
-                visible_passed = sum(1 for r in visible_results if r["passed"])
-                visible_total = len(visible_results)
-
-                if hidden_total > 0:
-                    ratio = hidden_passed / hidden_total
-                else:
-                    ratio = visible_passed / visible_total if visible_total > 0 else 0
-
-                points_earned = round(ratio * points_max, 2)
+            test_cases = q_config.get("test_cases") or correct_answer.get("test_cases", [])
+            grade = await asyncio.to_thread(
+                code_runner.grade_code,
+                answer_data.get("language") or q_config.get("language") or "python",
+                answer_data.get("code", ""),
+                test_cases,
+                q_config.get("function_name"),
+            )
+            if grade.status != "graded":
+                unresolved.add(grade.status)
                 feedback_data = {
-                    "ai_feedback": f"{passed}/{total} test cases passed.",
-                    "test_results": test_results,
+                    "grading_status": grade.status,
+                    "grading_error": grade.error,
+                    "ai_feedback": "Not graded yet. This answer needs review.",
+                }
+                logger.warning(f"[auto_grade] Coding {answer_id}: {grade.status} ({grade.error})")
+            else:
+                points_earned = round(grade.score_ratio * points_max, 2)
+                passed = sum(c.passed for c in grade.cases)
+                feedback_data = {
+                    "ai_feedback": f"{passed}/{len(grade.cases)} test cases passed.",
+                    "grading_status": "graded",
+                    "grading_error": None,
+                    "test_results": [
+                        {
+                            "test_case": i + 1,
+                            "passed": c.passed,
+                            "expected": c.expected[:100],
+                            "actual": c.actual[:100],
+                            "error": c.error[:100] if c.error else None,
+                        }
+                        for i, c in enumerate(grade.cases)
+                    ],
                 }
                 logger.info(
-                    f"[auto_grade] Coding {answer_id}: {passed}/{total} passed "
-                    f"(hidden {hidden_passed}/{hidden_total}), pts={points_earned}/{points_max}"
+                    f"[auto_grade] Coding {answer_id}: {passed}/{len(grade.cases)} passed, "
+                    f"pts={points_earned}/{points_max}"
                 )
 
         # ── Accumulate result (no DB write yet) ──────────────────────
-        if points_earned is not None:
+        if points_earned is not None or "grading_status" in feedback_data:
             if isinstance(answer_data, dict):
                 updated_data = {**answer_data, **feedback_data}
             else:
@@ -3231,6 +2659,7 @@ try {{
         )
 
     logger.info(f"[auto_grade] Finished grading session {session_id} — {len(grades)} answer(s) written")
+    return next((s for s in ("grading_failed", "needs_review") if s in unresolved), None)
 
 
 async def finalize_expired_assessment_session(session, session_id: UUID) -> None:
@@ -3252,8 +2681,9 @@ async def finalize_expired_assessment_session(session, session_id: UUID) -> None
     if not oa or oa["status"] == "completed":
         return
 
+    unresolved = "grading_failed"
     try:
-        await auto_grade_answers(session_id, session)
+        unresolved = await auto_grade_answers(session_id, session)
     except Exception as exc:
         logger.error("Auto-grading during expiration finalize failed (non-fatal): %s", exc)
 
@@ -3284,6 +2714,8 @@ async def finalize_expired_assessment_session(session, session_id: UUID) -> None
 
     percentage = (total_earned / total_max * 100) if total_max > 0 else 0
     passed = percentage >= passing_score
+    if unresolved:
+        percentage = passed = None
 
     started_at = oa["started_at"]
     if started_at and started_at.tzinfo is None:
@@ -3348,7 +2780,7 @@ async def finalize_expired_assessment_session(session, session_id: UUID) -> None
         "assessment_auto_expired_finalized",
         session_id=str(session_id),
         application_id=str(oa["application_id"]),
-        percentage=round(percentage, 2),
+        percentage=None if percentage is None else round(percentage, 2),
         passed=passed,
         time_spent_seconds=time_spent,
     )
@@ -3360,7 +2792,7 @@ async def _background_grade_session(session_id: UUID) -> None:
     """Background task: grade all answers then update the final score on the session."""
     async with async_session_factory() as db:
         try:
-            await auto_grade_answers(session_id, db)
+            unresolved = await auto_grade_answers(session_id, db)
 
             score_result = await db.execute(
                 text("""
@@ -3392,6 +2824,8 @@ async def _background_grade_session(session_id: UUID) -> None:
             passing_score = float(oa["passing_score"] or 60.0)
             percentage = (total_earned / total_max * 100) if total_max > 0 else 0
             passed = percentage >= passing_score
+            if unresolved:
+                percentage = passed = None
 
             await db.execute(
                 text("""
@@ -3428,7 +2862,8 @@ async def _background_grade_session(session_id: UUID) -> None:
             )
 
             await db.commit()
-            logger.info(f"[auto_grade] Finished grading session {session_id}: {percentage:.1f}% ({'pass' if passed else 'fail'})")
+            outcome = unresolved or f"{percentage:.1f}% ({'pass' if passed else 'fail'})"
+            logger.info(f"[auto_grade] Finished grading session {session_id}: {outcome}")
         except Exception as exc:
             logger.error(f"[auto_grade] Background grading failed for session {session_id}: {exc}")
             await db.rollback()
