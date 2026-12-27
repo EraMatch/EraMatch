@@ -9,6 +9,7 @@ from sqlalchemy import select, delete, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.actor import person_id
 from app.core.exceptions import NotFoundException
 from app.models import (
     Position,
@@ -19,6 +20,7 @@ from app.models import (
     User,
 )
 from app.services import question_ai, question_generation
+from app.services.grading import store
 from app.services.question_checks import (
     blocking,
     check_question,
@@ -264,7 +266,7 @@ class QuestionService:
             QuestionBankVersion(
                 question_id=qb.id,
                 version=qb.version,
-                created_by_user_id=self.user.id,
+                created_by_user_id=person_id(self.user),
                 snapshot={
                     "question_type": qb.question_type,
                     "question_text": qb.question_text,
@@ -280,10 +282,17 @@ class QuestionService:
         qb.version += 1
         qb.updated_at = datetime.utcnow()
 
-    def _mark_approved(self, qb: QuestionBank) -> None:
+    async def _mark_approved(self, qb: QuestionBank) -> None:
         qb.status = "approved"
-        qb.approved_by_user_id = self.user.id
+        qb.approved_by_user_id = person_id(self.user)
         qb.approved_at = datetime.utcnow()
+        if _normalize_question_type(qb.question_type) == "essay":
+            # the same approval covers the checks the graders use
+            checks = [
+                {"text": c.get("check"), "weight": c.get("weight") or 1}
+                for c in (qb.question_config or {}).get("rubric_yes_no_checks") or []
+            ]
+            await store.approve(self.session, self.org_id, qb.question_text, checks, person_id(self.user))
 
     async def create_question(self, data: QuestionBankCreateRequest) -> QuestionBankResponseItem:
         """
@@ -293,7 +302,7 @@ class QuestionService:
         new_question = QuestionBank(
             organization_id=self.org_id,
             points=10,
-            created_by_user_id=self.user.id,
+            created_by_user_id=person_id(self.user),
             is_base_question=True,
             is_deleted=False,
             **columns,
@@ -302,7 +311,7 @@ class QuestionService:
         if blocking(new_question.checks):
             new_question.status = "draft"
         else:
-            self._mark_approved(new_question)
+            await self._mark_approved(new_question)
 
         self.session.add(new_question)
         await self.session.commit()
@@ -351,7 +360,7 @@ class QuestionService:
         qb.checks = await self.check_columns(columns, exclude=qb.id) + critic
         errors = blocking(qb.checks)
         if not errors:
-            self._mark_approved(qb)
+            await self._mark_approved(qb)
         self.session.add(qb)
         await self.session.commit()
         if errors:
@@ -444,7 +453,8 @@ class QuestionService:
             await self.session.commit()
             return False
         else:
-            # Create if not exists
+            if person_id(self.user) is None:
+                raise HTTPException(status_code=403, detail="The organization account cannot save favorites")
             new_fav = QuestionBankFavorite(
                 question_id=question_id,
                 user_id=self.user.id
@@ -546,7 +556,7 @@ class QuestionService:
             difficulty=original.difficulty,
             tags=original.tags,
             points=original.points,
-            created_by_user_id=self.user.id,
+            created_by_user_id=person_id(self.user),
             is_base_question=False,
             parent_question_id=original.id,
             source=original.source,

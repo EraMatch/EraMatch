@@ -25,7 +25,7 @@ Provide your response strictly as JSON with the following schema:
 """,
     "checks": """You are an expert AI creating technical assessments.
 The following essay question is missing automatic evaluation Yes/No checks.
-Please provide exactly 10 Yes/No checks that can be used to automatically score a candidate's answer.
+Please provide 4 to 8 Yes/No checks that can be used to automatically score a candidate's answer.
 
 Question: {question_text}
 Reference Answer (if any): {reference_answer}
@@ -35,7 +35,7 @@ Provide your response strictly as JSON with the following schema:
 {{
   "yes_no_checks": [
     {{ "check": "Does the answer explain X?", "weight": 0.1 }},
-    ... (exactly 10 checks, weights must sum to 1.0)
+    ... (4 to 8 checks, weights must sum to 1.0)
   ]
 }}
 """,
@@ -53,7 +53,7 @@ Provide your response strictly as JSON with the following schema:
 """,
     "all": """You are an expert AI creating technical assessments.
 The following is an incomplete essay question. Please analyze it and provide the missing components.
-Make sure to provide a comprehensive Grading Rubric, exactly 10 Yes/No checks for automatic evaluation, and a high-quality model reference answer.
+Make sure to provide a comprehensive Grading Rubric, 4 to 8 Yes/No checks for automatic evaluation, and a high-quality model reference answer.
 
 Question: {question_text}
 
@@ -63,7 +63,7 @@ Provide your response strictly as JSON with the following schema:
   "reference_answer": "A comprehensive model answer to the question...",
   "yes_no_checks": [
     {{ "check": "Does the answer explain X?", "weight": 0.1 }},
-    ... (exactly 10 checks, weights must sum to 1.0)
+    ... (4 to 8 checks, weights must sum to 1.0)
   ]
 }}
 """

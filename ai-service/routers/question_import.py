@@ -24,6 +24,7 @@ from services.question_llm import complete_json
 
 router = APIRouter()
 
+MIN_CHECKS, MAX_CHECKS = 4, 8  # what the graders accept
 QUESTION_IMPORT_MODEL = settings.OLLAMA_QUESTION_IMPORT_MODEL or settings.OLLAMA_MODEL
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts" / "question_import"
 
@@ -514,23 +515,11 @@ def _fallback_rubric_checks(question: dict) -> list[dict]:
             continue
         sentence = chunk[0].lower() + chunk[1:] if len(chunk) > 1 else chunk.lower()
         derived.append(f"Does the answer {sentence}?")
-        if len(derived) == 10:
+        if len(derived) == MAX_CHECKS:
             break
 
-    while len(derived) < 10:
-        idx = len(derived) + 1
-        derived.append(f"Does the answer satisfy rubric criterion {idx} with clear, relevant support?")
-
-    checks: list[dict] = []
-    for i in range(10):
-        checks.append(
-            {
-                "id": i + 1,
-                "check": derived[i],
-                "weight": 0.10,
-            }
-        )
-    return checks
+    # too few are left for the recruiter to complete, never padded
+    return [{"id": i, "check": text, "weight": round(1 / len(derived), 3)} for i, text in enumerate(derived, 1)]
 
 
 def _normalize_rubric_checks(payload: object, question: dict) -> list[dict]:
@@ -561,7 +550,7 @@ def _normalize_rubric_checks(payload: object, question: dict) -> list[dict]:
             }
         )
 
-    if len(normalized) != 10:
+    if not MIN_CHECKS <= len(normalized) <= MAX_CHECKS:
         return _fallback_rubric_checks(question)
 
     total = sum(c["weight"] for c in normalized)

@@ -4,12 +4,11 @@ an issue is {code, level, message}. "error" blocks approval, "warning" is shown
 to the recruiter who decides.
 """
 
-import ast
-import json
 import re
 from difflib import SequenceMatcher
 
-from app.services import question_runner
+from app.services import code_runner
+from app.services.grading.engine import MAX_CHECKS, MIN_CHECKS
 
 LEVELS = {"Easy": 1, "Medium": 2, "Hard": 3}
 
@@ -106,25 +105,14 @@ def _check_mcq(config: dict, correct_answer) -> list[dict]:
 def _check_essay(config: dict) -> list[dict]:
     checks = config.get("rubric_yes_no_checks")
     texts = [str(c.get("check", "")).strip() for c in checks or [] if isinstance(c, dict)]
-    if len([t for t in texts if t]) < 2:
-        return [issue("rubric", "Needs a rubric with at least two yes/no checks.")]
+    if not MIN_CHECKS <= len([t for t in texts if t]) <= MAX_CHECKS:
+        return [issue("rubric", f"Needs a rubric with {MIN_CHECKS} to {MAX_CHECKS} yes/no checks.")]
     found = []
     if not all(texts):
         found.append(issue("rubric", "A rubric check is empty."))
     if any("rubric criterion" in t.lower() for t in texts):
         found.append(issue("rubric_generic", "Some rubric checks are placeholders, write real ones.", "warning"))
     return found
-
-
-def _value(raw):
-    if not isinstance(raw, str):
-        return raw
-    for parse in (json.loads, ast.literal_eval):
-        try:
-            return parse(raw.strip())
-        except (ValueError, SyntaxError, TypeError):
-            continue
-    return raw.strip()
 
 
 def _check_coding(config: dict, correct_answer) -> list[dict]:
@@ -135,20 +123,15 @@ def _check_coding(config: dict, correct_answer) -> list[dict]:
     if not solution:
         return [issue("reference_solution", "Not verified: there is no reference solution.")]
     language = str(config.get("language") or "python").lower()
-    result = question_runner.run(language, solution, [{"input": c.get("input", "")} for c in cases], config)
-    if result is None:
-        return [issue("not_verified", "Not verified: no code runner is available.")]
-    status, outputs = result
-    if status != "ok":
-        return [issue("reference_failed", f"Not verified: the reference solution ended with {status}.")]
-    failed = [
-        i + 1
-        for i, case in enumerate(cases)
-        if i >= len(outputs) or _value(outputs[i]) != _value(case["expected"])
-    ]
+    # the same judge that scores candidates, with the same limits
+    grade = code_runner.grade_code(language, solution, cases, config.get("function_name"))
+    if grade.status == "needs_review":
+        return [issue("not_verified", f"Not verified: {grade.error}.")]
+    if grade.status != "graded":
+        return [issue("not_verified", "Not verified: the code runner is not available. Try again.")]
+    failed = ", ".join(str(i) for i, case in enumerate(grade.cases, 1) if not case.passed)
     if failed:
-        numbers = ", ".join(map(str, failed))
-        return [issue("reference_failed", f"The reference solution fails test case {numbers}.")]
+        return [issue("reference_failed", f"The reference solution fails test case {failed}.")]
     return []
 
 

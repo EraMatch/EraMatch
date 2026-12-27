@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services import question_ai, question_generation, question_runner
+from app.services import code_runner, question_ai, question_generation
 from app.services.question_checks import blocking, check_question, correct_indices, normalize_cases
 
 
@@ -31,7 +31,7 @@ def test_near_duplicate_is_flagged():
 
 def test_essay_needs_yes_no_checks():
     assert "rubric" in codes(blocking(check_question("essay", "explain caching", {}, None)))
-    checks = [{"check": "Mentions expiry?"}, {"check": "Mentions consistency?"}]
+    checks = [{"check": f"Mentions point {i}?"} for i in range(4)]
     assert check_question("essay", "explain caching", {"rubric_yes_no_checks": checks}, None) == []
 
 
@@ -40,25 +40,29 @@ SOLUTION = {"reference_solution": "def f(a): return sum(a)"}
 
 
 def coding(monkeypatch, result):
-    monkeypatch.setattr(question_runner, "run", lambda *args: result)
-    return blocking(check_question("coding", "sum a list", CODING, SOLUTION))
+    seen = []
+    monkeypatch.setattr(code_runner, "run", lambda *args, **kwargs: seen.append((args, kwargs)) or result)
+    return blocking(check_question("coding", "sum a list", CODING, SOLUTION)), seen
+
+
+def outputs(*values, status="ok"):
+    return code_runner.RunResult("ok", [code_runner.CaseOutput(status, v) for v in values])
 
 
 def test_coding_without_runner_is_not_verified(monkeypatch):
-    assert codes(coding(monkeypatch, None)) == {"not_verified"}
+    assert codes(coding(monkeypatch, code_runner.RunResult("sandbox_error"))[0]) == {"not_verified"}
 
 
 def test_coding_reference_must_pass_its_tests(monkeypatch):
-    assert coding(monkeypatch, ("ok", ["3"])) == []
-    assert codes(coding(monkeypatch, ("ok", ["4"]))) == {"reference_failed"}
-    assert codes(coding(monkeypatch, ("timeout", []))) == {"reference_failed"}
+    assert coding(monkeypatch, outputs("3"))[0] == []
+    assert codes(coding(monkeypatch, outputs("4"))[0]) == {"reference_failed"}
+    assert codes(coding(monkeypatch, outputs("", status="timeout"))[0]) == {"reference_failed"}
 
 
 def test_expected_values_never_go_to_the_runner(monkeypatch):
-    seen = []
-    monkeypatch.setattr(question_runner, "run", lambda lang, src, cases, config: seen.extend(cases))
-    check_question("coding", "sum a list", CODING, SOLUTION)
-    assert seen == [{"input": "[1,2]"}]
+    _, seen = coding(monkeypatch, outputs("3"))
+    args, kwargs = seen[0]
+    assert args[2] == ["[1,2]"] and kwargs["function_name"] == "f"
 
 
 def test_editor_test_cases_reach_the_judge_shape():

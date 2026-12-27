@@ -21,6 +21,7 @@ import requests
 from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 from app.models import GitHubAnalysisJob
+from app.services.grading.engine import MAX_CHECKS
 from worker.celery_app import celery_app
 from worker.jobs import run_once
 
@@ -73,17 +74,14 @@ def _derive_yes_no_checks(payload: dict) -> list[dict]:
     for piece in [p.strip(" -:;,.") for p in seed_text.replace("\r", "\n").split("\n") if p.strip()]:
         if len(piece) < 8:
             continue
-        if len(candidates) >= 10:
+        if len(candidates) >= MAX_CHECKS:
             break
         normalized = piece[0].lower() + piece[1:] if len(piece) > 1 else piece.lower()
         candidates.append(f"Does the answer {normalized}?")
 
-    while len(candidates) < 10:
-        candidates.append(f"Does the answer satisfy rubric criterion {len(candidates) + 1}?")
-
     return [
-        {"id": idx + 1, "check": check, "weight": 0.10}
-        for idx, check in enumerate(candidates[:10])
+        {"id": idx, "check": check, "weight": round(1 / len(candidates), 3)}
+        for idx, check in enumerate(candidates, 1)
     ]
 
 

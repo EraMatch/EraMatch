@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from routers import question_import  # noqa: E402
+from services import question_llm  # noqa: E402
 
 app = FastAPI()
 app.include_router(question_import.router)
@@ -24,9 +25,7 @@ def stub(monkeypatch, data):
         seen.append((task, organization_id, messages[0]["content"]))
         return types.SimpleNamespace(data=data)
 
-    module = types.ModuleType("services.llm_client")
-    module.complete = complete
-    monkeypatch.setitem(sys.modules, "services.llm_client", module)
+    monkeypatch.setattr(question_llm.llm_client, "complete", complete)
     return seen
 
 
@@ -48,3 +47,10 @@ def test_critic_returns_problems(monkeypatch):
     stub(monkeypatch, {"problems": ["two options are right"]})
     response = client.post("/bank/critic", json={"question": {"text": "q"}})
     assert response.json() == {"problems": ["two options are right"]}
+
+
+def test_missing_checks_are_never_padded():
+    rubric = "Explains that an index speeds up reads\nNames the cost on writes"
+    checks = question_import._normalize_rubric_checks({"checks": []}, {"text": "q", "rubric": rubric})
+    assert 0 < len(checks) < 4
+    assert not any("criterion" in c["check"] for c in checks)

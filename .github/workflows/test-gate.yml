@@ -83,14 +83,15 @@ jobs:
           MIGRATION_TEST_SERVER: postgresql://test:test@localhost:5432
         run: python -m pytest tests/migrations tests/access tests/database tests/integration/test_mcp_api.py --tb=short --no-header -q
 
-      - name: Test analytics
+      - name: Test analytics and question bank
         working-directory: backend
         env:
           DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/postgres
           ANALYTICS_TEST_DB: postgresql://test:test@localhost:5432/postgres
+          TEST_DATABASE_URL: postgresql://test:test@localhost:5432/postgres
         run: |
           python -m app.db.migrations upgrade
-          python -m pytest tests/analytics --tb=short --no-header -q
+          python -m pytest tests/analytics tests/integration/test_question_bank_flow.py --tb=short --no-header -q
 
   # ─────────────────────────────────────────────────────────
   # AI service access rules — only the light dependencies, no ML models
