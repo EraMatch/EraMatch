@@ -153,10 +153,20 @@ def process_video_logic(
         # Step 1: Transcribe video
         log_debug("transcription_started", {"response_id": response_id})
         
+        # the organization picks the speech engine
+        headers = ai_service_headers()
+        conn = _get_db_conn()
+        try:
+            organization_id = interview_grading.organization_of(conn.cursor(), response_id)
+        finally:
+            conn.close()
+        if organization_id:
+            headers["X-Organization-Id"] = organization_id
+
         with httpx.Client(timeout=300.0) as client:
             transcribe_response = client.post(
                 f"{AI_SERVICE_URL}/transcribe/",
-                headers=ai_service_headers(),
+                headers=headers,
                 json={"audio_url": video_url},
             )
 

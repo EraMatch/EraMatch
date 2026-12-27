@@ -6,7 +6,7 @@ from app.services.grading.engine import GradeResult, grade
 from app.services.grading.record import record_grading
 
 
-def grade_transcript(cursor, response_id: str, question: str, transcript: str) -> GradeResult:
+def organization_of(cursor, response_id: str):
     cursor.execute(
         """
         SELECT oi.organization_id FROM interview_responses ir
@@ -16,7 +16,11 @@ def grade_transcript(cursor, response_id: str, question: str, transcript: str) -
         (response_id,),
     )
     row = cursor.fetchone()
-    organization_id = row[0] if row else None
+    return str(row[0]) if row else None
+
+
+def grade_transcript(cursor, response_id: str, question: str, transcript: str) -> GradeResult:
+    organization_id = organization_of(cursor, response_id)
     cursor.execute(
         """
         SELECT checks, version FROM grading_check_sets

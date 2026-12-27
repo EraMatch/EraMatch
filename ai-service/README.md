@@ -60,12 +60,11 @@ graph TB
 
 ## Services
 
-### 1. **Whisper Transcription** (`/transcribe/`)
-- **Model**: `faster-whisper` (small) - **Local inference** (CPU/GPU)
-- **Deployment**: Runs on AI-service server (downloads model on first use)
-- **Input**: Audio/video URL or base64
-- **Output**: Transcript, confidence, duration
-- **Performance**: ~8-12s for 120s video (CPU), ~3-5s (GPU)
+### 1. **Transcription** (`/transcribe/`)
+- **Engines**: `faster-whisper` (small) detects the language; Arabic answers go to [Midad](https://huggingface.co/ehabnegm/Midad) (ONNX, CPU)
+- **Setting**: `STT_ENGINE=midad|whisper`, or `speech.stt` in the organization's AI settings
+- **Output**: transcript, language, engine, duration, and Whisper's own confidence (none for Midad)
+- **Failures**: 422 when the recording is unreadable or has no speech, 503 when an engine does not load. There is no placeholder transcript.
 
 ### 2. **Models** (`/llm/complete`)
 - One client, `services/llm_client.py`: NVIDIA (when `NVIDIA_API_KEY` is set), then Ollama

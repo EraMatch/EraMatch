@@ -77,11 +77,8 @@ async def startup_event():
             # Load model in a background thread to avoid blocking startup
             def load_model():
                 try:
-                    model = get_model()
-                    if model != "mock":
-                        print("[Startup] Whisper model pre-loaded successfully")
-                    else:
-                        print("[Startup] Whisper model failed, using mock")
+                    get_model()
+                    print("[Startup] Whisper model pre-loaded successfully")
                 except Exception as e:
                     print(f"[Startup] Whisper pre-load error: {e}")
             t = threading.Thread(target=load_model, daemon=True)

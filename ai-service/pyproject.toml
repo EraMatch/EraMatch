@@ -27,6 +27,8 @@ dependencies = [
     "livekit-plugins-turn-detector>=1.5.0",
     # STT / TTS / LLM providers
     "faster-whisper>=1.0.0",
+    "onnxruntime>=1.18.0",  # midad
+    "sentencepiece>=0.2.0",
     "ollama>=0.1.0",
     "openai>=1.0.0",
     "google-genai>=0.1.0",
