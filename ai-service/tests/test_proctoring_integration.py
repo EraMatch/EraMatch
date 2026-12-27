@@ -1,5 +1,6 @@
 import base64
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from config import settings  # noqa: E402
 from main import app  # noqa: E402
 from services import proctoring_engine as proctoring  # noqa: E402
 
@@ -25,12 +27,12 @@ def test_proctoring_end_to_end_raw_payload_model_flags(monkeypatch):
     monkeypatch.setattr(
         proctoring,
         "_frame_face_observations",
-        lambda _: {"faces_detected": 1, "multiple_faces": False, "liveness_score": 0.72},
+        lambda *_: ({"faces_detected": 1, "multiple_faces": False, "liveness_score": 0.72}, None),
     )
     monkeypatch.setattr(
         proctoring,
         "_emotion_from_frame",
-        lambda _: (
+        lambda *_: (
             0.42,
             "neutral",
             {
@@ -54,7 +56,9 @@ def test_proctoring_end_to_end_raw_payload_model_flags(monkeypatch):
     monkeypatch.setattr(proctoring, "_voice_embedding_from_waveform", lambda *_: embedding)
     monkeypatch.setattr(proctoring.REGISTRY, "get_speaker_profile", lambda *_: embedding)
 
-    client = TestClient(app)
+    key = secrets.token_hex(32)
+    monkeypatch.setattr(settings, "AI_SERVICE_KEY", key)
+    client = TestClient(app, headers={"X-Service-Key": key})
     sid = "session-it-raw-01"
     frame_b64 = _frame_b64()
     audio_waveform = [0.01] * 1600
