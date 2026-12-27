@@ -16,7 +16,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app import models as m
 from app.core.exceptions import ForbiddenException, NotFoundException
+from app.services.admin import AdminService
 from app.services.analytics import AnalyticsService
+from app.services.recruiter import RecruiterService
 
 URL = os.getenv("ANALYTICS_TEST_DB")
 if not URL:
@@ -258,3 +260,64 @@ async def test_a_failing_query_is_an_error_not_a_zero(session):
     await session.execute(text("DROP TABLE application_events"))
     with pytest.raises(Exception, match="application_events"):
         await AnalyticsService(session, viewer(org, "hr", "hr"), now=NOW).people("today", "stuck")
+
+
+# the older dashboard endpoints: missing data is none, and nothing is inferred
+
+@pytest.mark.asyncio
+async def test_admin_funnel_counts_each_step_from_its_own_records(session):
+    org = await seed(session)
+    result = await AdminService(session, viewer(org, "admin", "admin")).get_pipeline_stats()
+    assert [(s.stage, s.count) for s in result.stages] == [
+        ("Applied", 7), ("In a group", 6), ("Assessment", 6), ("Interview", 0), ("Offer", 0)]
+
+
+@pytest.mark.asyncio
+async def test_no_hires_means_no_time_to_fill(session):
+    org = await seed(session)
+    admin = AdminService(session, viewer(org, "admin", "admin"))
+    assert (await admin.get_global_stats()).avgTimeToFill is None
+
+
+@pytest.mark.asyncio
+async def test_group_without_scores_has_no_scores(session):
+    org = await seed(session)
+    service = RecruiterService(session, viewer(org, "hr", "hr"))
+    stats = await service.get_group_technical_ai(org.group.id)
+    assert (stats.tech.avgScore, stats.tech.passRate, stats.ai.avgScore) == (None, None, None)
+    analysis = await service.get_group_analysis(org.group.id)
+    assert (analysis.cvMatch, analysis.flaggedCandidates, analysis.totalCandidates) == (None, 0, 6)
+
+
+@pytest.mark.asyncio
+async def test_position_insights_without_scores(session):
+    org = await seed(session)
+    result = await RecruiterService(session, viewer(org, "hr", "hr")).get_position_insights(org.position.id)
+    assert (result.scores.assessment, result.scores.interview, result.qualityScore) == (None, None, None)
+    assert result.conversion == 85.7  # 6 of 7 are in a group
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", [
+    lambda a, r, g: a.get_global_stats(),
+    lambda a, r, g: a.get_pipeline_stats(),
+    lambda a, r, g: r.get_group_risks(g),
+    lambda a, r, g: r.get_group_technical_ai(g),
+])
+async def test_old_endpoints_do_not_turn_a_failure_into_zeros(session, call):
+    org = await seed(session)
+    await session.execute(text("ALTER TABLE candidate_applications RENAME TO gone"))
+    admin = AdminService(session, viewer(org, "admin", "admin"))
+    recruiter = RecruiterService(session, viewer(org, "hr", "hr"))
+    with pytest.raises(Exception, match="candidate_applications"):
+        await call(admin, recruiter, org.group.id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["get_position_insights", "get_position_groups"])
+async def test_position_views_stay_inside_the_organization(session, name):
+    org = await seed(session)
+    other = await make_org(session)
+    service = RecruiterService(session, viewer(other, "hr", "hr"))
+    with pytest.raises(NotFoundException):
+        await getattr(service, name)(org.position.id)

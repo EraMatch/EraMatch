@@ -1,5 +1,5 @@
 from app.schemas.admin import (
-    GlobalStatsResponse, PipelineStatsResponse, HealthAnalyticsResponse, 
+    GlobalStatsResponse, PipelineStatsResponse, 
     PaymentMethodResponse, MemberStatsResponse, MemberPrivilegesResponse, 
     MemberPrivilegesUpdate, MemberRegisterRequest, MemberRegisterResponse,
     PaymentMethodCreate, SubscriptionUpgradeRequest, NotificationResponse,
@@ -146,7 +146,6 @@ __all__ = [
     # Admin
     "GlobalStatsResponse",
     "PipelineStatsResponse",
-    "HealthAnalyticsResponse",
     "PaymentMethodResponse",
     "MemberStatsResponse",
     "MemberPrivilegesResponse",

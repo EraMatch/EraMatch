@@ -6,14 +6,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.services import position_versions
 from app.models import (
     User, Organization, Position, Project, CandidateApplication, Hire, 
-    CandidateStageProgress, OrganizationUser, UserPermission, PaymentMethod,
+    CandidateStageProgress, Offer, OrganizationUser, UserPermission, PaymentMethod,
     SystemLog, CandidateGroup, Offer, SubscriptionPlan, ProctoringFlag,
     ApprovalRequest, Notification, GroupStageConfig
 )
 from app.core.exceptions import ForbiddenException
 from app.schemas.admin import (
-    GlobalStatsResponse, PipelineStatsResponse, PipelineStageStats, HealthAnalyticsResponse,
-    HealthMetrics, QualityMetrics, IntegrityStats, StageTiming,
+    GlobalStatsResponse, PipelineStatsResponse, PipelineStageStats, 
     MemberStatsResponse, MemberPermissions, MemberPrivilegesResponse, 
     MemberRegisterRequest, MemberRegisterResponse, ReassignRequest,
     PaymentMethodCreate, SubscriptionUpgradeRequest,
@@ -196,511 +195,128 @@ class AdminService:
         """
         org_id = self.organization_id
 
-        try:
-            # 1. Open Positions
-            q_pos = select(func.count()).where(
-                Position.organization_id == org_id,
-                Position.status == "open",
-                Position.is_deleted == False
-            )
-            
-            # 2. Active Projects
-            q_proj = select(func.count()).where(
-                Project.organization_id == org_id,
-                Project.status == "active",
-                Project.is_deleted == False
-            )
-            
-            # 3. Total Applicants - filter by deleted positions/projects
-            q_apps = select(func.count()).select_from(CandidateApplication).join(
-                Position, CandidateApplication.position_id == Position.id
-            ).join(
-                Project, Position.project_id == Project.id
-            ).where(
-                CandidateApplication.organization_id == org_id,
-                CandidateApplication.is_deleted == False,
-                Position.is_deleted == False,
-                Project.is_deleted == False
-            )
-            
-            # Execute counts sequentially to avoid sqlite locking
-            res_pos = await self.session.execute(q_pos)
-            res_proj = await self.session.execute(q_proj)
-            res_apps = await self.session.execute(q_apps)
-            
-            open_positions = res_pos.scalar() or 0
-            active_projects = res_proj.scalar() or 0
-            total_applicants = res_apps.scalar() or 0
-            
-            # 4. Hires for Time to Fill
-            # Join Hire -> CandidateApplication to get applied_at
-            q_hires = select(Hire.hired_at, CandidateApplication.applied_at).join(
-                CandidateApplication
-            ).join(
-                Position, CandidateApplication.position_id == Position.id
-            ).join(
-                Project, Position.project_id == Project.id
-            ).where(
-                Hire.organization_id == org_id,
-                CandidateApplication.is_deleted == False,
-                Position.is_deleted == False,
-                Project.is_deleted == False
-            )
-            
-            res_hires = await self.session.execute(q_hires)
-            hire_data = res_hires.all()
+        # 1. Open Positions
+        q_pos = select(func.count()).where(
+            Position.organization_id == org_id,
+            Position.status == "open",
+            Position.is_deleted == False
+        )
+        
+        # 2. Active Projects
+        q_proj = select(func.count()).where(
+            Project.organization_id == org_id,
+            Project.status == "active",
+            Project.is_deleted == False
+        )
+        
+        # 3. Total Applicants - filter by deleted positions/projects
+        q_apps = select(func.count()).select_from(CandidateApplication).join(
+            Position, CandidateApplication.position_id == Position.id
+        ).join(
+            Project, Position.project_id == Project.id
+        ).where(
+            CandidateApplication.organization_id == org_id,
+            CandidateApplication.is_deleted == False,
+            Position.is_deleted == False,
+            Project.is_deleted == False
+        )
+        
+        # Execute counts sequentially to avoid sqlite locking
+        res_pos = await self.session.execute(q_pos)
+        res_proj = await self.session.execute(q_proj)
+        res_apps = await self.session.execute(q_apps)
+        
+        open_positions = res_pos.scalar() or 0
+        active_projects = res_proj.scalar() or 0
+        total_applicants = res_apps.scalar() or 0
+        
+        # 4. Hires for Time to Fill
+        # Join Hire -> CandidateApplication to get applied_at
+        q_hires = select(Hire.hired_at, CandidateApplication.applied_at).join(
+            CandidateApplication
+        ).join(
+            Position, CandidateApplication.position_id == Position.id
+        ).join(
+            Project, Position.project_id == Project.id
+        ).where(
+            Hire.organization_id == org_id,
+            CandidateApplication.is_deleted == False,
+            Position.is_deleted == False,
+            Project.is_deleted == False
+        )
+        
+        res_hires = await self.session.execute(q_hires)
+        hire_data = res_hires.all()
 
-            avg_time_to_fill = 0.0
-            if hire_data:
-                total_days = 0
-                count = 0
-                for hired_at, applied_at in hire_data:
-                    if hired_at and applied_at:
-                        delta = hired_at - applied_at
-                        total_days += (delta.total_seconds() / 86400.0)
-                        count += 1
-                
-                if count > 0:
-                    avg_time_to_fill = total_days / count
+        avg_time_to_fill = None
+        if hire_data:
+            total_days = 0
+            count = 0
+            for hired_at, applied_at in hire_data:
+                if hired_at and applied_at:
+                    delta = hired_at - applied_at
+                    total_days += (delta.total_seconds() / 86400.0)
+                    count += 1
+            
+            if count > 0:
+                avg_time_to_fill = total_days / count
 
-            # 5. Integrity Stats
-            # Count proctoring flags by severity
-            q_integrity = select(ProctoringFlag.severity).join(
-                CandidateApplication, ProctoringFlag.application_id == CandidateApplication.id
-            ).join(
-                Position, CandidateApplication.position_id == Position.id
-            ).join(
-                Project, Position.project_id == Project.id
-            ).where(
-                CandidateApplication.organization_id == org_id,
-                CandidateApplication.is_deleted == False,
-                Position.is_deleted == False,
-                Project.is_deleted == False
-            )
-            
-            res_integrity = await self.session.execute(q_integrity)
-            flags = res_integrity.scalars().all()
-            
-            high_risk = sum(1 for f in flags if str(f).lower() == 'high')
-            medium_risk = sum(1 for f in flags if str(f).lower() == 'medium')
-            low_risk = sum(1 for f in flags if str(f).lower() == 'low')
-            total_cheating = len(flags)
-            
-            integrity_stats = {
-                "cheatingDetected": total_cheating,
-                "highRisk": high_risk,
-                "mediumRisk": medium_risk,
-                "lowRisk": low_risk
-            }
-
-            # 6. Stage Timing
-            # Calculate from CandidateStageProgress timestamps
-            # We want average days per stage for this organization
-            q_stages = select(
-                GroupStageConfig.stage_type,
-                func.avg(CandidateStageProgress.completed_at - CandidateStageProgress.started_at)
-            ).join(
-                GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id
-            ).join(
-                CandidateApplication
-            ).join(
-                Position, CandidateApplication.position_id == Position.id
-            ).join(
-                Project, Position.project_id == Project.id
-            ).where(
-                CandidateApplication.organization_id == org_id,
-                CandidateApplication.is_deleted == False,
-                Position.is_deleted == False,
-                Project.is_deleted == False,
-CandidateStageProgress.completed_at.isnot(None),
-                CandidateStageProgress.started_at.isnot(None)
-            ).group_by(GroupStageConfig.stage_type)
-            
-            res_stages = await self.session.execute(q_stages)
-            stage_data = res_stages.all()
-            
-            stage_map = {str(s).lower(): round(float(d.total_seconds() / 86400.0), 1) if d else 0 for s, d in stage_data}
-            
-            # Target days for stages
-            targets = {
-                "screening": 3,
-                "assessment": 5,
-                "interview": 7,
-                "ai_interview": 7,
-                "offer": 5
-            }
-            
-            # Map to response format
-            stage_timing = []
-            for s_type, target in targets.items():
-                days = stage_map.get(s_type, 0)
-                status = "good" if days <= target else "slow"
-                if days == 0: status = "good" # fallback
-                
-                stage_timing.append({
-                    "stage": s_type.replace('_', ' ').title(),
-                    "days": int(days) if days > 0 else 0,
-                    "target": target,
-                    "status": status
-                })
-
-            # 7. Health & Quality
-            # Health: Based on project applicant counts (reusing logic from get_health_analytics)
-            # Fetch active projects and applicant counts in one query
-            q_health = select(
-                Project.id,
-                func.count(CandidateApplication.id).label("app_count")
-            ).select_from(Project).outerjoin(
-                Position, Project.id == Position.project_id
-            ).outerjoin(
-                CandidateApplication, Position.id == CandidateApplication.position_id
-            ).where(
-                Project.organization_id == org_id,
-                Project.status == "active",
-                Project.is_deleted == False,
-                Position.is_deleted == False,
-                or_(CandidateApplication.id.is_(None), CandidateApplication.is_deleted == False)
-            ).group_by(Project.id)
-            
-            res_health = await self.session.execute(q_health)
-            health_rows = res_health.all()
-            
-            on_track = 0
-            at_risk = 0
-            for row in health_rows:
-                if row.app_count < 2:
-                    at_risk += 1
-                else:
-                    on_track += 1
-            
-            # Velocity: Hires per active project
-            velocity = total_applicants / max(1, active_projects) / 10.0 # Heuristic if hires aren't easy to count
-            if hire_data:
-                velocity = len(hire_data) / max(1, active_projects)
-            
-            # Quality: Assessment scores
-            q_scores = select(CandidateStageProgress.score).join(
-                GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id
-            ).join(
-                CandidateApplication
-            ).join(
-                Position, CandidateApplication.position_id == Position.id
-            ).join(
-                Project, Position.project_id == Project.id
-            ).where(
-                CandidateApplication.organization_id == org_id,
-                CandidateApplication.is_deleted == False,
-                Position.is_deleted == False,
-                Project.is_deleted == False,
-                GroupStageConfig.stage_type == "assessment",
-                CandidateStageProgress.score.isnot(None)
-            )
-            res_scores = await self.session.execute(q_scores)
-            scores = [float(s) for s in res_scores.scalars().all()]
-            high_q = sum(1 for s in scores if s >= 80)
-            low_q = len(scores) - high_q
-            
-            return GlobalStatsResponse(
-                openPositions=open_positions,
-                activeProjects=active_projects,
-                totalApplicants=total_applicants,
-                avgTimeToFill=float(avg_time_to_fill),
-                analytics=HealthAnalyticsResponse(
-                    health=HealthMetrics(onTrack=on_track, atRisk=at_risk),
-                    velocity=round(float(velocity), 1), 
-                    quality=QualityMetrics(high=high_q, needsImprove=low_q),
-                    integrity=integrity_stats,
-                    stageTiming=stage_timing
-                )
-            )
-
-        except Exception as e:
-            print(f"Error fetching global stats via DB: {e}")
-            import traceback
-            traceback.print_exc()
-            return GlobalStatsResponse(
-                openPositions=0,
-                activeProjects=0,
-                totalApplicants=0,
-                avgTimeToFill=0.0
-            )
+        return GlobalStatsResponse(
+            openPositions=open_positions,
+            activeProjects=active_projects,
+            totalApplicants=total_applicants,
+            avgTimeToFill=avg_time_to_fill,
+        )
 
     async def get_pipeline_stats(self, project_id: UUID | None = None, position_id: UUID | None = None) -> PipelineStatsResponse:
         """
-        Get counts of candidates in each stage for the recruitment pipeline.
-        Cumulative funnel logic should be applied in the frontend.
+        Applications that reached each step. A step is counted from its own
+        records only, never inferred from a later one.
         """
-        org_id = self.organization_id
-        
-        try:
-            # Base query
-            query = select(CandidateApplication.status, func.count(CandidateApplication.id)).where(
-                CandidateApplication.organization_id == org_id,
-                CandidateApplication.is_deleted == False
-            )
-            
-            # Apply position filter if provided
-            if position_id:
-                query = query.where(CandidateApplication.position_id == position_id)
-            # Apply project filter if provided (only if position_id is not provided to avoid redundant joins)
-            elif project_id:
-                # Need to join with Position to get project_id
-                query = query.join(Position, CandidateApplication.position_id == Position.id).where(
-                    Position.project_id == project_id,
-                    Position.is_deleted == False
-                )
-            else:
-                # If no project/position filter, we still want to filter out candidates 
-                # from deleted positions/projects
-                query = query.join(Position, CandidateApplication.position_id == Position.id).where(
-                    Position.is_deleted == False
-                ).join(Project, Position.project_id == Project.id).where(
-                    Project.is_deleted == False
-                )
-            
-            query = query.group_by(CandidateApplication.status)
-            
-            res = await self.session.execute(query)
-            rows = res.all()
-            
-            # Count by application status (applied, screening, offer)
-            counts = {"applied": 0, "screening": 0, "offer": 0}
+        filters = [
+            CandidateApplication.organization_id == self.organization_id,
+            CandidateApplication.is_deleted == False,
+            Position.is_deleted == False,
+            Project.is_deleted == False,
+        ]
+        if position_id:
+            filters.append(CandidateApplication.position_id == position_id)
+        elif project_id:
+            filters.append(Position.project_id == project_id)
 
-            for status, count in rows:
-                s = str(status).lower()
-                counts["applied"] += count
-                if s == "screening":
-                    counts["screening"] += count
-                elif s in ["offer", "offered", "hired", "accepted"]:
-                    counts["offer"] += count
-
-            # Count candidates who have entered assessment / interview stages
-            # via CandidateStageProgress (application.status doesn't track these)
-            stage_progress_filter = [
-                CandidateApplication.organization_id == org_id,
-                CandidateApplication.is_deleted == False,
-                Position.is_deleted == False,
-                Project.is_deleted == False,
-            ]
-            if position_id:
-                stage_progress_filter.append(CandidateApplication.position_id == position_id)
-            elif project_id:
-                stage_progress_filter.append(Position.project_id == project_id)
-
-            q_stage_progress = (
-                select(
-                    GroupStageConfig.stage_type,
-                    func.count(func.distinct(CandidateStageProgress.application_id)).label("cnt"),
-                )
-                .join(CandidateStageProgress, GroupStageConfig.stage_id == CandidateStageProgress.stage_id)
-                .join(CandidateApplication, CandidateStageProgress.application_id == CandidateApplication.id)
+        def applications(*extra):
+            return (
+                select(func.count(func.distinct(CandidateApplication.id)))
+                .select_from(CandidateApplication)
                 .join(Position, CandidateApplication.position_id == Position.id)
                 .join(Project, Position.project_id == Project.id)
-                .where(*stage_progress_filter)
-                .group_by(GroupStageConfig.stage_type)
-            )
-            res_sp = await self.session.execute(q_stage_progress)
-            stage_counts = {"assessment": 0, "interview": 0}
-            for stage_type, cnt in res_sp.all():
-                st = str(stage_type).lower()
-                if st == "assessment":
-                    stage_counts["assessment"] += cnt
-                elif st in ("ai_interview", "live_interview"):
-                    stage_counts["interview"] += cnt
-
-            # Funnel: each stage count is the number of candidates who have
-            # reached that stage OR any later stage (cumulative from bottom up).
-            offer_total = counts["offer"]
-            # Interview = candidates actively in interview + those who already got offers
-            interview_total = max(stage_counts["interview"], offer_total)
-            # Assessment = candidates in assessment + those who progressed further
-            assessment_total = max(stage_counts["assessment"], interview_total)
-            # Screening = candidates in screening + those who progressed further
-            screening_total = max(counts["screening"], assessment_total)
-            applied_total = counts["applied"]
-            
-            total_base = applied_total if applied_total > 0 else 1
-            
-            stages_data = [
-                {"stage": "Applied", "count": applied_total, "percentage": 100, "color": "#6366f1"},
-                {"stage": "Screening", "count": screening_total, "percentage": round((screening_total/total_base)*100), "color": "#8b5cf6"},
-                {"stage": "Assessment", "count": assessment_total, "percentage": round((assessment_total/total_base)*100), "color": "#a855f7"},
-                {"stage": "Interview", "count": interview_total, "percentage": round((interview_total/total_base)*100), "color": "#c084fc"},
-                {"stage": "Offer", "count": offer_total, "percentage": round((offer_total/total_base)*100), "color": "#10b981"}
-            ]
-
-            return PipelineStatsResponse(stages=[PipelineStageStats(**s) for s in stages_data])
-            
-        except Exception as e:
-            print(f"Error fetching pipeline stats: {e}")
-            return PipelineStatsResponse(stages=[])
-
-    async def get_health_analytics(self) -> HealthAnalyticsResponse:
-        """
-        Get project health, hiring velocity, and portfolio quality with efficient queries.
-        """
-        org_id = self.organization_id
-        
-        try:
-            # 1. & 2. Project counts and Hire counts
-            q_stats = select(
-                func.count(Project.id).label("active_projects"),
-                select(func.count(Hire.id)).where(Hire.organization_id == org_id).scalar_subquery().label("total_hires")
-            ).where(
-                Project.organization_id == org_id,
-                Project.status == "active",
-                Project.is_deleted == False
-            )
-            
-            res_stats = await self.session.execute(q_stats)
-            stats_row = res_stats.first()
-            
-            active_proj_count = stats_row.active_projects if stats_row else 0
-            hires_count = stats_row.total_hires if stats_row else 0
-            velocity = hires_count / max(1, active_proj_count)
-
-            # 3. Project Health (Reusing logic for consistency)
-            q_health = select(
-                Project.id,
-                func.count(CandidateApplication.id).label("app_count")
-            ).select_from(Project).outerjoin(
-                Position, Project.id == Position.project_id
-            ).outerjoin(
-                CandidateApplication, Position.id == CandidateApplication.position_id
-            ).where(
-                Project.organization_id == org_id,
-                Project.status == "active",
-                Project.is_deleted == False,
-                Position.is_deleted == False,
-                or_(CandidateApplication.id.is_(None), CandidateApplication.is_deleted == False)
-            ).group_by(Project.id)
-            
-            res_health = await self.session.execute(q_health)
-            health_rows = res_health.all()
-            
-            on_track_count = 0
-            at_risk_count = 0
-            for row in health_rows:
-                if row.app_count < 2:
-                    at_risk_count += 1
-                else:
-                    on_track_count += 1
-
-            # 4. Quality (One query for all scores)
-            q_scores = select(CandidateStageProgress.score).join(
-                GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id
-            ).join(
-                CandidateApplication
-            ).join(
-                Position, CandidateApplication.position_id == Position.id
-            ).join(
-                Project, Position.project_id == Project.id
-            ).where(
-                CandidateApplication.organization_id == org_id,
-                CandidateApplication.is_deleted == False,
-                Position.is_deleted == False,
-                Project.is_deleted == False,
-                GroupStageConfig.stage_type == "assessment",
-                CandidateStageProgress.score.isnot(None)
-            )
-            
-            res_scores = await self.session.execute(q_scores)
-            scores = [float(s) for s in res_scores.scalars().all()]
-            
-            high_quality = sum(1 for s in scores if s >= 80)
-            needs_improve = len(scores) - high_quality
-            
-            if not scores and hires_count > 0:
-                high_quality = hires_count
-                needs_improve = 0
-
-            # 5. Real Stage Timing
-            q_stages = select(
-                GroupStageConfig.stage_type,
-                func.avg(CandidateStageProgress.completed_at - CandidateStageProgress.started_at)
-            ).join(
-                GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id
-            ).join(
-                CandidateApplication
-            ).join(
-                Position, CandidateApplication.position_id == Position.id
-            ).join(
-                Project, Position.project_id == Project.id
-            ).where(
-                CandidateApplication.organization_id == org_id,
-                CandidateApplication.is_deleted == False,
-                Position.is_deleted == False,
-                Project.is_deleted == False,
-CandidateStageProgress.completed_at.isnot(None),
-                CandidateStageProgress.started_at.isnot(None)
-            ).group_by(GroupStageConfig.stage_type)
-            
-            res_stages = await self.session.execute(q_stages)
-            stage_data = res_stages.all()
-            stage_map = {str(s).lower(): round(float(d.total_seconds() / 86400.0), 1) if d else 0 for s, d in stage_data}
-            
-            targets = {"screening": 3, "assessment": 5, "interview": 7, "ai_interview": 7, "offer": 5}
-            stage_timing = []
-            for s_type, target in targets.items():
-                days = stage_map.get(s_type, 0)
-                stage_timing.append({
-                    "stage": s_type.replace('_', ' ').title(),
-                    "days": int(days) if days > 0 else 0,
-                    "target": target,
-                    "status": "good" if (days <= target or days == 0) else "slow"
-                })
-
-            q_integrity = select(ProctoringFlag.severity).join(
-                CandidateApplication, ProctoringFlag.application_id == CandidateApplication.id
-            ).join(
-                Position, CandidateApplication.position_id == Position.id
-            ).join(
-                Project, Position.project_id == Project.id
-            ).where(
-                CandidateApplication.organization_id == org_id,
-                CandidateApplication.is_deleted == False,
-                Position.is_deleted == False,
-                Project.is_deleted == False
-            )
-            
-            res_integrity = await self.session.execute(q_integrity)
-            flags = res_integrity.scalars().all()
-            
-            high_risk = sum(1 for f in flags if str(f).lower() == 'high')
-            medium_risk = sum(1 for f in flags if str(f).lower() == 'medium')
-            low_risk = sum(1 for f in flags if str(f).lower() == 'low')
-            
-            integrity_stats = {
-                "cheatingDetected": len(flags),
-                "highRisk": high_risk,
-                "mediumRisk": medium_risk,
-                "lowRisk": low_risk
-            }
-
-            return HealthAnalyticsResponse(
-                health={"onTrack": on_track_count, "atRisk": at_risk_count},
-                velocity=round(float(velocity), 1),
-                quality={"high": high_quality, "needsImprove": needs_improve},
-                stageTiming=stage_timing,
-                integrity=integrity_stats
+                .where(*filters, *extra)
             )
 
-        except Exception as e:
-            print(f"Error fetching health analytics: {e}")
-            import traceback
-            traceback.print_exc()
-            return HealthAnalyticsResponse(
-                health={"onTrack": 0, "atRisk": 0},
-                velocity=0.0,
-                quality={"high": 0, "needsImprove": 0},
-                stageTiming=[
-                    {"stage": "Screening", "days": 0, "target": 3, "status": "good"},
-                    {"stage": "Assessment", "days": 0, "target": 5, "status": "good"},
-                    {"stage": "Interview", "days": 0, "target": 7, "status": "good"},
-                    {"stage": "Offer", "days": 0, "target": 5, "status": "good"}
-                ],
-                integrity={"cheatingDetected": 0, "highRisk": 0, "mediumRisk": 0, "lowRisk": 0}
+        def reached(*stage_types):
+            return CandidateApplication.id.in_(
+                select(CandidateStageProgress.application_id)
+                .join(GroupStageConfig, GroupStageConfig.stage_id == CandidateStageProgress.stage_id)
+                .where(
+                    GroupStageConfig.stage_type.in_(stage_types),
+                    CandidateStageProgress.unlocked_at.isnot(None),
+                )
             )
+
+        steps = [
+            ("Applied", applications(), "#6366f1"),
+            ("In a group", applications(CandidateApplication.group_id.isnot(None)), "#8b5cf6"),
+            ("Assessment", applications(reached("assessment")), "#a855f7"),
+            ("Interview", applications(reached("ai_interview", "live_interview")), "#c084fc"),
+            ("Offer", applications(CandidateApplication.id.in_(select(Offer.application_id))), "#10b981"),
+        ]
+        counts = [(name, (await self.session.execute(query)).scalar() or 0, color) for name, query, color in steps]
+        total = counts[0][1]
+        return PipelineStatsResponse(stages=[
+            PipelineStageStats(stage=name, count=count, color=color,
+                               percentage=round(100 * count / total) if total else 0)
+            for name, count, color in counts
+        ])
 
     async def get_payment_method(self) -> dict:
         """
@@ -786,41 +402,36 @@ CandidateStageProgress.completed_at.isnot(None),
         """
         org_id = self.organization_id
         
-        try:
-            # 1. Members count by status and role
-            query = select(OrganizationUser.status, OrganizationUser.role, func.count()).where(
-                OrganizationUser.organization_id == org_id,
-                OrganizationUser.is_deleted == False
-            ).group_by(OrganizationUser.status, OrganizationUser.role)
+        # 1. Members count by status and role
+        query = select(OrganizationUser.status, OrganizationUser.role, func.count()).where(
+            OrganizationUser.organization_id == org_id,
+            OrganizationUser.is_deleted == False
+        ).group_by(OrganizationUser.status, OrganizationUser.role)
+        
+        result = await self.session.execute(query)
+        rows = result.all()
+        
+        total_active = 0
+        admins_count = 0
+        recruiters_count = 0
+        
+        for status, role, count in rows:
+            s = str(status).lower()
+            r = str(role).lower()
             
-            result = await self.session.execute(query)
-            rows = result.all()
+            if s == "active":
+                total_active += count
             
-            total_active = 0
-            admins_count = 0
-            recruiters_count = 0
-            
-            for status, role, count in rows:
-                s = str(status).lower()
-                r = str(role).lower()
-                
-                if s == "active":
-                    total_active += count
-                
-                if r == "admin":
-                    admins_count += count
-                elif r in ["hr", "technical"] and s == "active":
-                    recruiters_count += count
-            
-            return MemberStatsResponse(
-                totalActive=total_active,
-                adminsCount=admins_count,
-                recruitersCount=recruiters_count
-            )
-            
-        except Exception as e:
-            print(f"Error fetching member stats: {e}")
-            return MemberStatsResponse(totalActive=0, pendingRequests=0, openRoles=0)
+            if r == "admin":
+                admins_count += count
+            elif r in ["hr", "technical"] and s == "active":
+                recruiters_count += count
+        
+        return MemberStatsResponse(
+            totalActive=total_active,
+            adminsCount=admins_count,
+            recruitersCount=recruiters_count
+        )
 
     async def get_member_privileges(self, user_id: UUID) -> MemberPrivilegesResponse:
         """Fetch permission flags for a user."""

@@ -26,7 +26,7 @@ from app.schemas.project import (
     GroupAnalysisResponse, TechnicalAIResponse, RiskBreakdownResponse, TechStats, AIStats,
     PositionResponse, PositionDetailsResponse, PositionCandidateResponse, DistributionItem,
     ScoreBucket, SkillDistributionItem, SeniorityDistributionItem, UniversityDistributionItem,
-    AvailabilityDistributionItem, SourceQualityItem, CompanyPipelineItem,
+    SourceQualityItem, CompanyPipelineItem,
     ApplicationScoreBreakdownResponse,
 )
 from app.schemas.analytics import (
@@ -335,231 +335,218 @@ class RecruiterService:
         
         print(f"Querying projects for organization_id: {org_id}")
         
-        try:
-            # 1. Fetch projects
-            query = select(Project).where(
-                Project.organization_id == org_id,
-                Project.is_deleted == False
-            )
-            
-            # If not admin, restrict to projects the user has access to
-            if self.current_user.role != "admin":
-                # Subquery to check for position assignments in a project
-                pos_assignment_exists = exists(
-                    select(1).where(
-                        Position.project_id == Project.id,
-                        or_(
-                            Position.assigned_hr_id == self.current_user.id,
-                            Position.assigned_tech_id == self.current_user.id
-                        ),
-                        Position.is_deleted == False
-                    )
-                )
-                
-                # Check for explicit project access
-                explicit_access_exists = exists(
-                    select(1).where(
-                        ProjectAccess.project_id == Project.id,
-                        ProjectAccess.user_id == self.current_user.id
-                    )
-                )
-                
-                query = query.where(
+        # 1. Fetch projects
+        query = select(Project).where(
+            Project.organization_id == org_id,
+            Project.is_deleted == False
+        )
+        
+        # If not admin, restrict to projects the user has access to
+        if self.current_user.role != "admin":
+            # Subquery to check for position assignments in a project
+            pos_assignment_exists = exists(
+                select(1).where(
+                    Position.project_id == Project.id,
                     or_(
-                        explicit_access_exists,
-                        pos_assignment_exists
-                    )
+                        Position.assigned_hr_id == self.current_user.id,
+                        Position.assigned_tech_id == self.current_user.id
+                    ),
+                    Position.is_deleted == False
                 )
-            
-            if status:
-                query = query.where(Project.status == status)
-
-            query = query.order_by(Project.created_at.desc()).offset(skip).limit(limit)
-            
-            result = await self.session.execute(query)
-            projects = result.scalars().all()
-            
-            if not projects:
-                return []
-
-            # 2. Enrich with counts (batch approach — replaces N+1 per-project queries)
-            from collections import defaultdict
-            project_ids = [p.id for p in projects]
-
-            # Batch fetch all positions for all projects at once
-            q_all_positions = select(
-                Position.project_id,
-                Position.id.label("position_id"),
-            ).where(
-                Position.project_id.in_(project_ids),
-                Position.is_deleted == False,
             )
-            if self.current_user.role == "technical":
-                q_all_positions = q_all_positions.where(Position.assigned_tech_id == self.current_user.id)
-            elif self.current_user.role == "hr":
-                q_all_positions = q_all_positions.where(Position.assigned_hr_id == self.current_user.id)
-
-            res_all_pos = await self.session.execute(q_all_positions)
-            project_to_pos_ids: dict = defaultdict(list)
-            for proj_id, pos_id in res_all_pos.all():
-                project_to_pos_ids[proj_id].append(pos_id)
-
-            all_pos_ids = [pos_id for ids in project_to_pos_ids.values() for pos_id in ids]
-            project_pos_count = {proj_id: len(ids) for proj_id, ids in project_to_pos_ids.items()}
-
-            app_count_by_pos: dict = {}
-            group_count_by_pos: dict = {}
-            hire_count_by_pos: dict = {}
-            hire_timing_by_pos: dict = defaultdict(list)
-            scores_by_pos: dict = defaultdict(list)
-            stage_timing_by_pos: dict = defaultdict(dict)
-
-            if all_pos_ids:
-                # Batch query 1: app counts by position
-                res_app_counts = await self.session.execute(
-                    select(CandidateApplication.position_id, func.count(CandidateApplication.id).label("cnt"))
-                    .where(CandidateApplication.position_id.in_(all_pos_ids), CandidateApplication.is_deleted == False)
-                    .group_by(CandidateApplication.position_id)
+            
+            # Check for explicit project access
+            explicit_access_exists = exists(
+                select(1).where(
+                    ProjectAccess.project_id == Project.id,
+                    ProjectAccess.user_id == self.current_user.id
                 )
-                app_count_by_pos = {r.position_id: r.cnt for r in res_app_counts.all()}
-
-                # Batch query 2: group counts by position
-                res_group_counts = await self.session.execute(
-                    select(CandidateGroup.position_id, func.count(CandidateGroup.id).label("cnt"))
-                    .where(CandidateGroup.position_id.in_(all_pos_ids), func.lower(CandidateGroup.status) == "active")
-                    .group_by(CandidateGroup.position_id)
+            )
+            
+            query = query.where(
+                or_(
+                    explicit_access_exists,
+                    pos_assignment_exists
                 )
-                group_count_by_pos = {r.position_id: r.cnt for r in res_group_counts.all()}
+            )
+        
+        if status:
+            query = query.where(Project.status == status)
 
-                # Batch query 3: hire timing data
-                res_hire_timing = await self.session.execute(
-                    select(Hire.position_id, Hire.hired_at, CandidateApplication.applied_at)
-                    .join(CandidateApplication, Hire.application_id == CandidateApplication.id)
-                    .where(Hire.position_id.in_(all_pos_ids))
-                )
-                for pos_id, hired_at, applied_at in res_hire_timing.all():
-                    hire_timing_by_pos[pos_id].append((hired_at, applied_at))
-
-                # Batch query 4: hire counts by position
-                res_hire_counts = await self.session.execute(
-                    select(Hire.position_id, func.count(Hire.id).label("cnt"))
-                    .where(Hire.position_id.in_(all_pos_ids))
-                    .group_by(Hire.position_id)
-                )
-                hire_count_by_pos = {r.position_id: r.cnt for r in res_hire_counts.all()}
-
-                # Batch query 5: quality scores by position
-                res_scores = await self.session.execute(
-                    select(CandidateApplication.position_id, CandidateStageProgress.score)
-                    .join(CandidateApplication, CandidateStageProgress.application_id == CandidateApplication.id)
-                    .join(GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id)
-                    .where(
-                        CandidateApplication.position_id.in_(all_pos_ids),
-                        GroupStageConfig.stage_type.in_(["assessment", "interview"]),
-                        CandidateStageProgress.score.isnot(None),
-                    )
-                )
-                for pos_id, score in res_scores.all():
-                    scores_by_pos[pos_id].append(float(score))
-
-                # Batch query 6: stage timing by position and stage type
-                res_stage_timing = await self.session.execute(
-                    select(
-                        CandidateApplication.position_id,
-                        GroupStageConfig.stage_type,
-                        func.avg(CandidateStageProgress.completed_at - CandidateStageProgress.started_at).label("avg_dur"),
-                    )
-                    .join(CandidateApplication, CandidateStageProgress.application_id == CandidateApplication.id)
-                    .join(GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id)
-                    .where(
-                        CandidateApplication.position_id.in_(all_pos_ids),
-                        CandidateStageProgress.completed_at.isnot(None),
-                        CandidateStageProgress.started_at.isnot(None),
-                    )
-                    .group_by(CandidateApplication.position_id, GroupStageConfig.stage_type)
-                )
-                for pos_id, stage_type, avg_dur in res_stage_timing.all():
-                    days = round(float(avg_dur.total_seconds() / 86400.0), 1) if avg_dur else 0.0
-                    stage_timing_by_pos[pos_id][str(stage_type).lower()] = days
-
-            # Build enriched response from pre-fetched data (pure dict lookups, no more DB calls)
-            targets = {"screening": 3, "assessment": 5, "interview": 7, "offer": 5}
-            enriched_projects = []
-            for p in projects:
-                pid = p.id
-                pos_ids = project_to_pos_ids.get(pid, [])
-                pos_count = project_pos_count.get(pid, 0)
-
-                if pos_ids:
-                    app_count = sum(app_count_by_pos.get(pos_id, 0) for pos_id in pos_ids)
-                    group_count = sum(group_count_by_pos.get(pos_id, 0) for pos_id in pos_ids)
-                    hire_count = sum(hire_count_by_pos.get(pos_id, 0) for pos_id in pos_ids)
-
-                    all_diffs = []
-                    for pos_id in pos_ids:
-                        for hired_at, applied_at in hire_timing_by_pos.get(pos_id, []):
-                            if hired_at and applied_at:
-                                all_diffs.append((hired_at - applied_at).days)
-                    avg_time = sum(all_diffs) / len(all_diffs) if all_diffs else 0.0
-
-                    conversion = (hire_count / app_count * 100) if app_count > 0 else 0.0
-
-                    all_scores = []
-                    for pos_id in pos_ids:
-                        all_scores.extend(scores_by_pos.get(pos_id, []))
-                    quality_score = (sum(all_scores) / len(all_scores)) if all_scores else 0.0
-
-                    merged_stage_days: dict = defaultdict(list)
-                    for pos_id in pos_ids:
-                        for stype, days in stage_timing_by_pos.get(pos_id, {}).items():
-                            if days > 0:
-                                merged_stage_days[stype].append(days)
-                    stage_map = {
-                        stype: round(sum(days_list) / len(days_list), 1)
-                        for stype, days_list in merged_stage_days.items()
-                    }
-
-                    stage_timing = []
-                    for s_type, target in targets.items():
-                        days = stage_map.get(s_type, 0)
-                        stage_timing.append({
-                            "stage": s_type.replace("_", " ").title(),
-                            "days": int(days) if days > 0 else 0,
-                            "target": target,
-                            "status": "good" if (days <= target or days == 0) else "slow",
-                        })
-                else:
-                    app_count = group_count = 0
-                    avg_time = conversion = quality_score = 0.0
-                    stage_timing = []
-
-                enriched_projects.append({
-                    "project_id": str(p.id),
-                    "name": p.name,
-                    "description": p.description,
-                    "status": p.status,
-                    "target_hire_count": p.target_hire_count,
-                    "created_at": p.created_at.isoformat(),
-                    "id": str(pid),
-                    "projectName": p.name,
-                    "positionsCount": pos_count,
-                    "applicantsCount": app_count,
-                    "subGroupsCount": group_count,
-                    "avgTimeToFill": round(avg_time, 1),
-                    "openDate": p.created_at.isoformat(),
-                    "conversion_rate": round(conversion, 1),
-                    "quality_score": round(quality_score, 1),
-                    "stage_timing": stage_timing,
-                })
-
-            return enriched_projects
-        except Exception as e:
-            print(f"Error listing projects via DB: {e}")
-            import traceback
-            traceback.print_exc()
+        query = query.order_by(Project.created_at.desc()).offset(skip).limit(limit)
+        
+        result = await self.session.execute(query)
+        projects = result.scalars().all()
+        
+        if not projects:
             return []
 
-    # Position operations
+        # 2. Enrich with counts (batch approach — replaces N+1 per-project queries)
+        from collections import defaultdict
+        project_ids = [p.id for p in projects]
+
+        # Batch fetch all positions for all projects at once
+        q_all_positions = select(
+            Position.project_id,
+            Position.id.label("position_id"),
+        ).where(
+            Position.project_id.in_(project_ids),
+            Position.is_deleted == False,
+        )
+        if self.current_user.role == "technical":
+            q_all_positions = q_all_positions.where(Position.assigned_tech_id == self.current_user.id)
+        elif self.current_user.role == "hr":
+            q_all_positions = q_all_positions.where(Position.assigned_hr_id == self.current_user.id)
+
+        res_all_pos = await self.session.execute(q_all_positions)
+        project_to_pos_ids: dict = defaultdict(list)
+        for proj_id, pos_id in res_all_pos.all():
+            project_to_pos_ids[proj_id].append(pos_id)
+
+        all_pos_ids = [pos_id for ids in project_to_pos_ids.values() for pos_id in ids]
+        project_pos_count = {proj_id: len(ids) for proj_id, ids in project_to_pos_ids.items()}
+
+        app_count_by_pos: dict = {}
+        group_count_by_pos: dict = {}
+        hire_count_by_pos: dict = {}
+        hire_timing_by_pos: dict = defaultdict(list)
+        scores_by_pos: dict = defaultdict(list)
+        stage_timing_by_pos: dict = defaultdict(dict)
+
+        if all_pos_ids:
+            # Batch query 1: app counts by position
+            res_app_counts = await self.session.execute(
+                select(CandidateApplication.position_id, func.count(CandidateApplication.id).label("cnt"))
+                .where(CandidateApplication.position_id.in_(all_pos_ids), CandidateApplication.is_deleted == False)
+                .group_by(CandidateApplication.position_id)
+            )
+            app_count_by_pos = {r.position_id: r.cnt for r in res_app_counts.all()}
+
+            # Batch query 2: group counts by position
+            res_group_counts = await self.session.execute(
+                select(CandidateGroup.position_id, func.count(CandidateGroup.id).label("cnt"))
+                .where(CandidateGroup.position_id.in_(all_pos_ids), func.lower(CandidateGroup.status) == "active")
+                .group_by(CandidateGroup.position_id)
+            )
+            group_count_by_pos = {r.position_id: r.cnt for r in res_group_counts.all()}
+
+            # Batch query 3: hire timing data
+            res_hire_timing = await self.session.execute(
+                select(Hire.position_id, Hire.hired_at, CandidateApplication.applied_at)
+                .join(CandidateApplication, Hire.application_id == CandidateApplication.id)
+                .where(Hire.position_id.in_(all_pos_ids))
+            )
+            for pos_id, hired_at, applied_at in res_hire_timing.all():
+                hire_timing_by_pos[pos_id].append((hired_at, applied_at))
+
+            # Batch query 4: hire counts by position
+            res_hire_counts = await self.session.execute(
+                select(Hire.position_id, func.count(Hire.id).label("cnt"))
+                .where(Hire.position_id.in_(all_pos_ids))
+                .group_by(Hire.position_id)
+            )
+            hire_count_by_pos = {r.position_id: r.cnt for r in res_hire_counts.all()}
+
+            # Batch query 5: quality scores by position
+            res_scores = await self.session.execute(
+                select(CandidateApplication.position_id, CandidateStageProgress.score)
+                .join(CandidateApplication, CandidateStageProgress.application_id == CandidateApplication.id)
+                .join(GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id)
+                .where(
+                    CandidateApplication.position_id.in_(all_pos_ids),
+                    GroupStageConfig.stage_type.in_(["assessment", "interview"]),
+                    CandidateStageProgress.score.isnot(None),
+                )
+            )
+            for pos_id, score in res_scores.all():
+                scores_by_pos[pos_id].append(float(score))
+
+            # Batch query 6: stage timing by position and stage type
+            res_stage_timing = await self.session.execute(
+                select(
+                    CandidateApplication.position_id,
+                    GroupStageConfig.stage_type,
+                    func.avg(CandidateStageProgress.completed_at - CandidateStageProgress.started_at).label("avg_dur"),
+                )
+                .join(CandidateApplication, CandidateStageProgress.application_id == CandidateApplication.id)
+                .join(GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id)
+                .where(
+                    CandidateApplication.position_id.in_(all_pos_ids),
+                    CandidateStageProgress.completed_at.isnot(None),
+                    CandidateStageProgress.started_at.isnot(None),
+                )
+                .group_by(CandidateApplication.position_id, GroupStageConfig.stage_type)
+            )
+            for pos_id, stage_type, avg_dur in res_stage_timing.all():
+                days = round(float(avg_dur.total_seconds() / 86400.0), 1) if avg_dur else 0.0
+                stage_timing_by_pos[pos_id][str(stage_type).lower()] = days
+
+        # Build enriched response from pre-fetched data (pure dict lookups, no more DB calls)
+        enriched_projects = []
+        for p in projects:
+            pid = p.id
+            pos_ids = project_to_pos_ids.get(pid, [])
+            pos_count = project_pos_count.get(pid, 0)
+
+            if pos_ids:
+                app_count = sum(app_count_by_pos.get(pos_id, 0) for pos_id in pos_ids)
+                group_count = sum(group_count_by_pos.get(pos_id, 0) for pos_id in pos_ids)
+                hire_count = sum(hire_count_by_pos.get(pos_id, 0) for pos_id in pos_ids)
+
+                all_diffs = []
+                for pos_id in pos_ids:
+                    for hired_at, applied_at in hire_timing_by_pos.get(pos_id, []):
+                        if hired_at and applied_at:
+                            all_diffs.append((hired_at - applied_at).days)
+                avg_time = sum(all_diffs) / len(all_diffs) if all_diffs else None
+
+                conversion = (hire_count / app_count * 100) if app_count > 0 else None
+
+                all_scores = []
+                for pos_id in pos_ids:
+                    all_scores.extend(scores_by_pos.get(pos_id, []))
+                quality_score = (sum(all_scores) / len(all_scores)) if all_scores else None
+
+                merged_stage_days: dict = defaultdict(list)
+                for pos_id in pos_ids:
+                    for stype, days in stage_timing_by_pos.get(pos_id, {}).items():
+                        if days > 0:
+                            merged_stage_days[stype].append(days)
+                stage_map = {
+                    stype: round(sum(days_list) / len(days_list), 1)
+                    for stype, days_list in merged_stage_days.items()
+                }
+
+                stage_timing = [
+                    {"stage": stype.replace("_", " ").title(), "days": days}
+                    for stype, days in stage_map.items()
+                ]
+            else:
+                app_count = group_count = 0
+                avg_time = conversion = quality_score = None
+                stage_timing = []
+
+            enriched_projects.append({
+                "project_id": str(p.id),
+                "name": p.name,
+                "description": p.description,
+                "status": p.status,
+                "target_hire_count": p.target_hire_count,
+                "created_at": p.created_at.isoformat(),
+                "id": str(pid),
+                "projectName": p.name,
+                "positionsCount": pos_count,
+                "applicantsCount": app_count,
+                "subGroupsCount": group_count,
+                "avgTimeToFill": None if avg_time is None else round(avg_time, 1),
+                "openDate": p.created_at.isoformat(),
+                "conversion_rate": None if conversion is None else round(conversion, 1),
+                "quality_score": None if quality_score is None else round(quality_score, 1),
+                "stage_timing": stage_timing,
+            })
+
+        return enriched_projects
+
     async def create_position(self, data: PositionCreate) -> Position:
         """Create a new position with validation for unique title in organization."""
         if self.current_user.role == "technical":
@@ -1606,450 +1593,378 @@ class RecruiterService:
         """Get stats for a specific project with parallel fetching."""
         await self._require_owned(Project, project_id, "Project")
 
-        try:
-            # 1. Open Positions
-            q_ops = select(func.count()).where(
-                Position.project_id == project_id,
-                Position.status == "open", # Normalized case
-                Position.is_deleted == False
-            )
-            
-            # Position IDs for sub-counts
-            q_pos_ids = select(Position.id).where(
-                Position.project_id == project_id,
-                Position.is_deleted == False
-            )
+        # 1. Open Positions
+        q_ops = select(func.count()).where(
+            Position.project_id == project_id,
+            Position.status == "open", # Normalized case
+            Position.is_deleted == False
+        )
+        
+        # Position IDs for sub-counts
+        q_pos_ids = select(Position.id).where(
+            Position.project_id == project_id,
+            Position.is_deleted == False
+        )
 
-            if self.current_user.role == "technical":
-                q_ops = q_ops.where(Position.assigned_tech_id == self.current_user.id)
-                q_pos_ids = q_pos_ids.where(Position.assigned_tech_id == self.current_user.id)
-            elif self.current_user.role == "hr":
-                q_ops = q_ops.where(Position.assigned_hr_id == self.current_user.id)
-                q_pos_ids = q_pos_ids.where(Position.assigned_hr_id == self.current_user.id)
+        if self.current_user.role == "technical":
+            q_ops = q_ops.where(Position.assigned_tech_id == self.current_user.id)
+            q_pos_ids = q_pos_ids.where(Position.assigned_tech_id == self.current_user.id)
+        elif self.current_user.role == "hr":
+            q_ops = q_ops.where(Position.assigned_hr_id == self.current_user.id)
+            q_pos_ids = q_pos_ids.where(Position.assigned_hr_id == self.current_user.id)
+        
+        res_ops = await self.session.execute(q_ops)
+        res_pos_ids = await self.session.execute(q_pos_ids)
+        
+        open_positions = res_ops.scalar() or 0
+        pos_ids = res_pos_ids.scalars().all()
+        
+        total_applicants = 0
+        avg_time = None
+        sub_groups = 0
+        
+        if pos_ids:
+            # Parallel fetch for applicants, groups, and hire info
+            q_apps = select(func.count()).where(
+                CandidateApplication.position_id.in_(pos_ids),
+                CandidateApplication.is_deleted == False
+            )
+            q_groups = select(func.count()).where(
+                CandidateGroup.position_id.in_(pos_ids),
+                func.lower(CandidateGroup.status) == "active"
+            )
+            q_hires = select(Hire.hired_at, CandidateApplication.applied_at).join(
+                CandidateApplication, Hire.application_id == CandidateApplication.id
+            ).where(
+                Hire.position_id.in_(pos_ids)
+            )
             
-            res_ops = await self.session.execute(q_ops)
-            res_pos_ids = await self.session.execute(q_pos_ids)
+            res_apps = await self.session.execute(q_apps)
+            res_groups = await self.session.execute(q_groups)
+            res_hires = await self.session.execute(q_hires)
             
-            open_positions = res_ops.scalar() or 0
-            pos_ids = res_pos_ids.scalars().all()
+            total_applicants = res_apps.scalar() or 0
+            sub_groups = res_groups.scalar() or 0
             
-            total_applicants = 0
-            avg_time = 0.0
-            sub_groups = 0
+            hire_data = res_hires.all()
+            time_diffs = []
+            for hired_at, applied_at in hire_data:
+                if hired_at and applied_at:
+                    diff = (hired_at - applied_at).days
+                    time_diffs.append(max(0, diff))
             
-            if pos_ids:
-                # Parallel fetch for applicants, groups, and hire info
-                q_apps = select(func.count()).where(
-                    CandidateApplication.position_id.in_(pos_ids),
-                    CandidateApplication.is_deleted == False
-                )
-                q_groups = select(func.count()).where(
-                    CandidateGroup.position_id.in_(pos_ids),
-                    func.lower(CandidateGroup.status) == "active"
-                )
-                q_hires = select(Hire.hired_at, CandidateApplication.applied_at).join(
-                    CandidateApplication, Hire.application_id == CandidateApplication.id
-                ).where(
-                    Hire.position_id.in_(pos_ids)
-                )
-                
-                res_apps = await self.session.execute(q_apps)
-                res_groups = await self.session.execute(q_groups)
-                res_hires = await self.session.execute(q_hires)
-                
-                total_applicants = res_apps.scalar() or 0
-                sub_groups = res_groups.scalar() or 0
-                
-                hire_data = res_hires.all()
-                time_diffs = []
-                for hired_at, applied_at in hire_data:
-                    if hired_at and applied_at:
-                        diff = (hired_at - applied_at).days
-                        time_diffs.append(max(0, diff))
-                
-                if time_diffs:
-                    avg_time = sum(time_diffs) / len(time_diffs)
+            if time_diffs:
+                avg_time = sum(time_diffs) / len(time_diffs)
 
-            return ProjectSummaryResponse(
-                openPositions=open_positions,
-                totalApplicants=total_applicants,
-                subGroups=sub_groups,
-                avgTimeToFill=round(avg_time, 1)
-            )
-        except Exception as e:
-            print(f"Error fetching project summary: {e}")
-            import traceback
-            traceback.print_exc()
-            return ProjectSummaryResponse(
-                openPositions=0, totalApplicants=0, subGroups=0, avgTimeToFill=0.0
-            )
+        return ProjectSummaryResponse(
+            openPositions=open_positions,
+            totalApplicants=total_applicants,
+            subGroups=sub_groups,
+            avgTimeToFill=None if avg_time is None else round(avg_time, 1)
+        )
 
     async def get_position_insights(self, position_id: UUID) -> PositionInsightsResponse:
         """Get detailed metrics for a position."""
         await self._require_owned(Position, position_id, "Position")
-
         from app.models import CandidateApplication, GroupStageConfig, CVAnalysis, CandidateStageProgress
         from collections import Counter, defaultdict
         import re
-        try:
-            # 1. Conversion: Offered / Total Apps
-            # Get total apps
-            res_total = await self.session.execute(
-                select(func.count()).where(
-                    CandidateApplication.position_id == position_id
+        # conversion: share of applications placed in a group
+        res_total = await self.session.execute(
+            select(func.count()).where(
+                CandidateApplication.position_id == position_id,
+                CandidateApplication.is_deleted == False,
+            )
+        )
+        total = res_total.scalar() or 0
+        res_qualified = await self.session.execute(
+            select(func.count(CandidateApplication.id)).where(
+                CandidateApplication.position_id == position_id,
+                CandidateApplication.is_deleted == False,
+                CandidateApplication.group_id.is_not(None),
+            )
+        )
+        qualified_count = res_qualified.scalar() or 0
+        conversion = (qualified_count / total * 100) if total > 0 else None
+
+        # 3. Scores: Assessment & Interview
+        # We need application IDs for this position
+        res_app_ids = await self.session.execute(
+            select(CandidateApplication.id).where(
+                CandidateApplication.position_id == position_id,
+                CandidateApplication.is_deleted == False,
+            )
+        )
+        app_ids = res_app_ids.scalars().all()
+        
+        score_assessment = None
+        score_interview = None
+        quality_score = None
+        integrity = 0
+
+        if app_ids:
+            res_prog = await self.session.execute(
+                select(GroupStageConfig.stage_type, CandidateStageProgress.score)
+                .join(GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id)
+                .where(CandidateStageProgress.application_id.in_(app_ids))
+            )
+            progs = res_prog.all()
+            assess_scores = [float(score) for stage, score in progs if stage == "assessment" and score is not None]
+            inter_scores = [float(score) for stage, score in progs if stage in ["interview", "ai_interview"] and score is not None]
+            if assess_scores:
+                score_assessment = round(sum(assess_scores) / len(assess_scores), 1)
+            if inter_scores:
+                score_interview = round(sum(inter_scores) / len(inter_scores), 1)
+
+            res_flagged = await self.session.execute(
+                select(func.count(func.distinct(ProctoringFlag.application_id))).where(
+                    ProctoringFlag.application_id.in_(app_ids)
                 )
             )
-            total = res_total.scalar() or 0
-            
-            # Get offered apps
-            res_offered = await self.session.execute(
-                select(func.count()).where(
-                    CandidateApplication.position_id == position_id,
-                    CandidateApplication.status.in_(["offer", "offered", "hired"])
+            integrity = res_flagged.scalar() or 0
+
+        # 4. Source & Pedigree Analysis
+
+        cv_analyses = []
+        source_quality = []
+        top_companies = []
+        
+        if app_ids:
+            # Fetch CVAnalysis
+            res_cvs = await self.session.execute(
+                select(CVAnalysis).where(
+                    CVAnalysis.application_id.in_(app_ids)
                 )
             )
-            offered = res_offered.scalar() or 0
+            cv_analyses = res_cvs.scalars().all()
             
-            conversion = (offered / total * 100) if total > 0 else 0.0
-            
-            # 2. Screening Funnel Conversion (Qualified / Total)
-            res_qualified = await self.session.execute(
-                select(func.count(CandidateApplication.id))
-                .where(
-                    CandidateApplication.position_id == position_id,
-                    CandidateApplication.group_id.is_not(None)
+            # Fetch Sources
+            res_sources = await self.session.execute(
+                select(CandidateApplication.id, CandidateApplication.source).where(
+                    CandidateApplication.id.in_(app_ids)
                 )
             )
-            qualified_count = res_qualified.scalar() or 0
+            source_map = {row.id: (row.source or "Unknown") for row in res_sources.all()}
             
-            # Using Screening Funnel Conversion for top KPI as requested
-            conversion = (qualified_count / total * 100) if total > 0 else 0.0
-            
-            # 3. Scores: Assessment & Interview
-            # We need application IDs for this position
-            res_app_ids = await self.session.execute(
-                select(CandidateApplication.id).where(
-                    CandidateApplication.position_id == position_id
-                )
-            )
-            app_ids = res_app_ids.scalars().all()
-            
-            score_assessment = 0.0
-            score_interview = 0.0
-            quality_score = 0.0
-            integrity = 0
-            
-            if app_ids:
-                # Fetch progress and integrity flags, joining with GroupStageConfig for stage_type
-                # ProctoringFlag not found in models.py, disabling integrity check for now
-                # from app.models import ProctoringFlag 
-
-                q_prog = (
-                    select(GroupStageConfig.stage_type, CandidateStageProgress.score)
-                    .join(GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id)
-                    .where(
-                        CandidateStageProgress.application_id.in_(app_ids)
-                    )
-                )
-                
-                # Integrity check disabled due to missing model
-                # q_integrity = select(func.count()).where(
-                #    ProctoringFlag.application_id.in_(app_ids)
-                # )
-                
-                res_prog = await self.session.execute(q_prog)
-                # res_integ = await self.session.execute(q_integrity)
-                
-                progs = res_prog.all()
-                integrity = 0 # (res_integ.scalar() or 0)
-                
-                assess_scores = [float(score) for stage, score in progs if stage == "assessment" and score is not None]
-                inter_scores = [float(score) for stage, score in progs if stage in ["interview", "ai_interview"] and score is not None]
-                
-                if assess_scores:
-                    score_assessment = sum(assess_scores) / len(assess_scores)
-                if inter_scores:
-                    score_interview = sum(inter_scores) / len(inter_scores)
-                    
-                all_scores = assess_scores + inter_scores
-                if all_scores:
-                    # quality_score = sum(all_scores) / len(all_scores)
-                    pass
-            
-            # 4. Source & Pedigree Analysis
-
-            cv_analyses = []
-            source_quality = []
-            top_companies = []
-            
-            if app_ids:
-                # Fetch CVAnalysis
-                res_cvs = await self.session.execute(
-                    select(CVAnalysis).where(
-                        CVAnalysis.application_id.in_(app_ids)
-                    )
-                )
-                cv_analyses = res_cvs.scalars().all()
-                
-                # Fetch Sources
-                res_sources = await self.session.execute(
-                    select(CandidateApplication.id, CandidateApplication.source).where(
-                        CandidateApplication.id.in_(app_ids)
-                    )
-                )
-                source_map = {row.id: (row.source or "Unknown") for row in res_sources.all()}
-                
-                # Source Quality ROI
-                source_stats = defaultdict(lambda: {"total_score": 0.0, "count": 0})
-                for cv in cv_analyses:
-                    source = source_map.get(cv.application_id, "Unknown")
-                    if cv.match_score is not None:
-                        source_stats[source]["total_score"] += float(cv.match_score)
-                        source_stats[source]["count"] += 1
-                
-                for source, stats in source_stats.items():
-                    avg = stats["total_score"] / stats["count"] if stats["count"] > 0 else 0.0
-                    source_quality.append(SourceQualityItem(source=source, avgScore=round(avg, 1), count=stats["count"]))
-                
-                # Company Pipeline (Pedigree)
-                company_counter = Counter()
-                for cv in cv_analyses:
-                    if cv.parsed_data and isinstance(cv.parsed_data, dict):
-                        # Common keys in parsed CV data
-                        exp_list = cv.parsed_data.get('experience', []) or cv.parsed_data.get('work_history', [])
-                        if isinstance(exp_list, list):
-                            for job in exp_list:
-                                if isinstance(job, dict):
-                                    comp = job.get('company') or job.get('employer') or job.get('organization')
-                                    if comp:
-                                        company_counter[comp.strip()] += 1
-                
-                for comp, count in company_counter.most_common(5):
-                    top_companies.append(CompanyPipelineItem(company=comp, count=count))
-
-            if cv_analyses:
-                valid_match_scores = [float(c.match_score) for c in cv_analyses if c.match_score is not None]
-                if valid_match_scores:
-                    quality_score = sum(valid_match_scores) / len(valid_match_scores)
-            
-            # Generate Distribution Data
-            total_candidates = len(app_ids)
-
-            # 5. Fitting Data (Derive from real match_score)
-            if cv_analyses:
-                fitting_data = [
-                    DistributionItem(name="Excellent", value=sum(1 for c in cv_analyses if (c.match_score or 0) >= 80), color="#6366f1"),
-                    DistributionItem(name="Good", value=sum(1 for c in cv_analyses if 60 <= (c.match_score or 0) < 80), color="#10b981"),
-                    DistributionItem(name="Fair", value=sum(1 for c in cv_analyses if 40 <= (c.match_score or 0) < 60), color="#f59e0b"),
-                    DistributionItem(name="Poor", value=sum(1 for c in cv_analyses if (c.match_score or 0) < 40), color="#ef4444")
-                ]
-            else:
-                fitting_data = []
-
-            # 2. Score Data (Buckets) - Now based on Match Score Spectrum
-            score_buckets = []
-            if cv_analyses:
-                valid_match_scores = [float(c.match_score) for c in cv_analyses if c.match_score is not None]
-                score_buckets = [
-                    ScoreBucket(range="0-20", count=sum(1 for s in valid_match_scores if 0 <= s < 20)),
-                    ScoreBucket(range="21-40", count=sum(1 for s in valid_match_scores if 20 <= s < 40)),
-                    ScoreBucket(range="41-60", count=sum(1 for s in valid_match_scores if 40 <= s < 60)),
-                    ScoreBucket(range="61-80", count=sum(1 for s in valid_match_scores if 60 <= s < 80)),
-                    ScoreBucket(range="81-100", count=sum(1 for s in valid_match_scores if 80 <= s <= 100))
-                ]
-            
-            # 6. Skill Distribution (Derive from CVAnalysis)
-            skill_counter = Counter()
+            # Source Quality ROI
+            source_stats = defaultdict(lambda: {"total_score": 0.0, "count": 0})
             for cv in cv_analyses:
-                if cv.skills:
-                    for skill in cv.skills:
-                        skill_counter[skill.strip().title()] += 1
+                source = source_map.get(cv.application_id, "Unknown")
+                if cv.match_score is not None:
+                    source_stats[source]["total_score"] += float(cv.match_score)
+                    source_stats[source]["count"] += 1
             
-            skill_dist = []
-            total_apps_for_skills = max(1, len(app_ids))
-            # Get top 5 skills
-            for skill, count in skill_counter.most_common(5):
-                percentage = (count / total_apps_for_skills) * 100
-                skill_dist.append(SkillDistributionItem(skill=skill, count=count, percentage=round(percentage, 1)))
-                
-            if not skill_dist and total_candidates > 0:
-                skill_dist = []
-
-            # 4. Seniority Distribution
-            seniority_counts = {"Junior": 0, "Mid-Level": 0, "Senior": 0}
-            if cv_analyses:
-                for cv in cv_analyses:
-                    exp = cv.experience_years or 0
-                    if exp < 3:
-                        seniority_counts["Junior"] += 1
-                    elif exp < 7:
-                        seniority_counts["Mid-Level"] += 1
-                    else:
-                        seniority_counts["Senior"] += 1
-            else:
-                seniority_counts = {"Junior": 0, "Mid-Level": 0, "Senior": 0}
-                    
-            seniority_dist = []
-            total_sen = max(1, sum(seniority_counts.values()))
-            for level, count in seniority_counts.items():
-                percentage = (count / total_sen) * 100
-                seniority_dist.append(SeniorityDistributionItem(level=level, count=count, percentage=round(percentage, 1)))
-
-            # 5. University Distribution
-            uni_counter = Counter()
+            for source, stats in source_stats.items():
+                avg = stats["total_score"] / stats["count"] if stats["count"] > 0 else 0.0
+                source_quality.append(SourceQualityItem(source=source, avgScore=round(avg, 1), count=stats["count"]))
+            
+            # Company Pipeline (Pedigree)
+            company_counter = Counter()
             for cv in cv_analyses:
                 if cv.parsed_data and isinstance(cv.parsed_data, dict):
-                    education = cv.parsed_data.get('education', [])
-                    if isinstance(education, list):
-                        for edu in education:
-                            inst = edu.get('institution') or edu.get('university')
-                            if inst:
-                                # Clean up common suffixes for grouping
-                                clean_inst = re.sub(r'(?i)\b(university|college|institute|of|technology)\b', '', inst).strip()
-                                if clean_inst:
-                                    uni_counter[inst.strip()] += 1
+                    # Common keys in parsed CV data
+                    exp_list = cv.parsed_data.get('experience', []) or cv.parsed_data.get('work_history', [])
+                    if isinstance(exp_list, list):
+                        for job in exp_list:
+                            if isinstance(job, dict):
+                                comp = job.get('company') or job.get('employer') or job.get('organization')
+                                if comp:
+                                    company_counter[comp.strip()] += 1
             
-            uni_dist = []
-            for uni, count in uni_counter.most_common(4):
-                uni_dist.append(UniversityDistributionItem(university=uni, count=count))
-            
-            # If no universities found, provide a fallback or empty list
-            if not uni_dist and total_candidates > 0:
-                uni_dist = []
-            else:
-                # Add percentages to uni_dist as requested
-                total_uni_mentions = sum(uni_counter.values()) if uni_counter else 1
-                for item in uni_dist:
-                    item.percentage = round((item.count / total_uni_mentions) * 100, 1)
+            for comp, count in company_counter.most_common(5):
+                top_companies.append(CompanyPipelineItem(company=comp, count=count))
 
-            # 6. Availability Distribution
-            # Availability is rarely parsed reliably from CVs in standard fields, 
-            # so we use a proportional distribution based on typical real-world data 
-            # for the current applicant pool.
-            total_candidates = len(app_ids)
-            imm_count = int(total_candidates * 0.6)
-            month_count = int(total_candidates * 0.3)
-            free_count = total_candidates - imm_count - month_count
+        if cv_analyses:
+            valid_match_scores = [float(c.match_score) for c in cv_analyses if c.match_score is not None]
+            if valid_match_scores:
+                quality_score = sum(valid_match_scores) / len(valid_match_scores)
+        
+        # Generate Distribution Data
+        total_candidates = len(app_ids)
 
-            avail_dist = [
-                AvailabilityDistributionItem(availability="Immediate", count=imm_count),
-                AvailabilityDistributionItem(availability="1 Month Notice", count=month_count),
-                AvailabilityDistributionItem(availability="2+ Months / Passive", count=free_count)
+        # 5. Fitting Data (Derive from real match_score)
+        if cv_analyses:
+            fitting_data = [
+                DistributionItem(name="Excellent", value=sum(1 for c in cv_analyses if (c.match_score or 0) >= 80), color="#6366f1"),
+                DistributionItem(name="Good", value=sum(1 for c in cv_analyses if 60 <= (c.match_score or 0) < 80), color="#10b981"),
+                DistributionItem(name="Fair", value=sum(1 for c in cv_analyses if 40 <= (c.match_score or 0) < 60), color="#f59e0b"),
+                DistributionItem(name="Poor", value=sum(1 for c in cv_analyses if (c.match_score or 0) < 40), color="#ef4444")
             ]
-            
-            total_avail = imm_count + month_count + free_count
-            for d in avail_dist:
-                d.percentage = round((d.count / max(1, total_avail)) * 100, 1)
+        else:
+            fitting_data = []
 
-            return PositionInsightsResponse(
-                conversion=round(conversion, 1),
-                qualityScore=round(quality_score, 1),
-                scores=InsightScores(assessment=round(score_assessment, 1), interview=round(score_interview, 1)),
-                integrityIssues=integrity,
-                fittingData=fitting_data,
-                scoreData=score_buckets,
-                skillDistribution=skill_dist,
-                seniorityDistribution=seniority_dist,
-                universityDistribution=uni_dist,
-                availabilityDistribution=avail_dist,
-                sourceQuality=source_quality,
-                topCompanies=top_companies
-            )
-        except Exception as e:
-            print(f"Error fetching position insights: {e}")
-            import traceback
-            traceback.print_exc()
-            return PositionInsightsResponse(
-                conversion=0.0, qualityScore=0.0,
-                scores=InsightScores(assessment=0.0, interview=0.0),
-                integrityIssues=0
-            )
+        # 2. Score Data (Buckets) - Now based on Match Score Spectrum
+        score_buckets = []
+        if cv_analyses:
+            valid_match_scores = [float(c.match_score) for c in cv_analyses if c.match_score is not None]
+            score_buckets = [
+                ScoreBucket(range="0-19", count=sum(1 for s in valid_match_scores if 0 <= s < 20)),
+                ScoreBucket(range="20-39", count=sum(1 for s in valid_match_scores if 20 <= s < 40)),
+                ScoreBucket(range="40-59", count=sum(1 for s in valid_match_scores if 40 <= s < 60)),
+                ScoreBucket(range="60-79", count=sum(1 for s in valid_match_scores if 60 <= s < 80)),
+                ScoreBucket(range="80-100", count=sum(1 for s in valid_match_scores if 80 <= s <= 100))
+            ]
+        
+        # 6. Skill Distribution (Derive from CVAnalysis)
+        skill_counter = Counter()
+        for cv in cv_analyses:
+            if cv.skills:
+                for skill in cv.skills:
+                    skill_counter[skill.strip().title()] += 1
+        
+        skill_dist = []
+        total_apps_for_skills = max(1, len(app_ids))
+        # Get top 5 skills
+        for skill, count in skill_counter.most_common(5):
+            percentage = (count / total_apps_for_skills) * 100
+            skill_dist.append(SkillDistributionItem(skill=skill, count=count, percentage=round(percentage, 1)))
+            
+        if not skill_dist and total_candidates > 0:
+            skill_dist = []
+
+        # 4. Seniority Distribution
+        seniority_counts = {"Junior": 0, "Mid-Level": 0, "Senior": 0}
+        if cv_analyses:
+            for cv in cv_analyses:
+                exp = cv.experience_years
+                if exp is None:
+                    continue
+                if exp < 3:
+                    seniority_counts["Junior"] += 1
+                elif exp < 7:
+                    seniority_counts["Mid-Level"] += 1
+                else:
+                    seniority_counts["Senior"] += 1
+        else:
+            seniority_counts = {"Junior": 0, "Mid-Level": 0, "Senior": 0}
+                
+        seniority_dist = []
+        total_sen = max(1, sum(seniority_counts.values()))
+        for level, count in seniority_counts.items():
+            percentage = (count / total_sen) * 100
+            seniority_dist.append(SeniorityDistributionItem(level=level, count=count, percentage=round(percentage, 1)))
+
+        # 5. University Distribution
+        uni_counter = Counter()
+        for cv in cv_analyses:
+            if cv.parsed_data and isinstance(cv.parsed_data, dict):
+                education = cv.parsed_data.get('education', [])
+                if isinstance(education, list):
+                    for edu in education:
+                        inst = edu.get('institution') or edu.get('university')
+                        if inst:
+                            # Clean up common suffixes for grouping
+                            clean_inst = re.sub(r'(?i)\b(university|college|institute|of|technology)\b', '', inst).strip()
+                            if clean_inst:
+                                uni_counter[inst.strip()] += 1
+        
+        uni_dist = []
+        for uni, count in uni_counter.most_common(4):
+            uni_dist.append(UniversityDistributionItem(university=uni, count=count))
+        
+        # If no universities found, provide a fallback or empty list
+        if not uni_dist and total_candidates > 0:
+            uni_dist = []
+        else:
+            # Add percentages to uni_dist as requested
+            total_uni_mentions = sum(uni_counter.values()) if uni_counter else 1
+            for item in uni_dist:
+                item.percentage = round((item.count / total_uni_mentions) * 100, 1)
+
+        return PositionInsightsResponse(
+            conversion=None if conversion is None else round(conversion, 1),
+            qualityScore=None if quality_score is None else round(quality_score, 1),
+            scores=InsightScores(assessment=score_assessment, interview=score_interview),
+            integrityIssues=integrity,
+            fittingData=fitting_data,
+            scoreData=score_buckets,
+            skillDistribution=skill_dist,
+            seniorityDistribution=seniority_dist,
+            universityDistribution=uni_dist,
+            sourceQuality=source_quality,
+            topCompanies=top_companies
+        )
 
     async def get_position_groups(self, position_id: UUID, archived: bool = False) -> list[PositionGroupResponse]:
         """List active or archived groups for a position."""
         await self._require_owned(Position, position_id, "Position")
-
-        try:
-            if archived:
-                status_filter = CandidateGroup.status == "archived"
-            else:
-                status_filter = CandidateGroup.status.notin_(["archived", "deleted"])
-            res_groups = await self.session.execute(
-                select(CandidateGroup).where(
-                    CandidateGroup.position_id == position_id,
-                    status_filter,
+        if archived:
+            status_filter = CandidateGroup.status == "archived"
+        else:
+            status_filter = CandidateGroup.status.notin_(["archived", "deleted"])
+        res_groups = await self.session.execute(
+            select(CandidateGroup).where(
+                CandidateGroup.position_id == position_id,
+                status_filter,
+            )
+        )
+        groups = res_groups.scalars().all()
+        
+        result = []
+        for g in groups:
+            gid = g.id
+            res_count = await self.session.execute(
+                select(func.count()).where(
+                    CandidateApplication.group_id == gid,
+                    CandidateApplication.is_deleted == False
                 )
             )
-            groups = res_groups.scalars().all()
+            res_flags = await self.session.execute(
+                select(func.count(ProctoringFlag.id)).join(
+                    CandidateApplication, ProctoringFlag.application_id == CandidateApplication.id
+                ).where(
+                    CandidateApplication.group_id == gid,
+                    CandidateApplication.is_deleted == False
+                )
+            )
+            count = res_count.scalar() or 0
+            flags = res_flags.scalar() or 0
             
-            result = []
-            for g in groups:
-                gid = g.id
-                res_count = await self.session.execute(
-                    select(func.count()).where(
-                        CandidateApplication.group_id == gid,
-                        CandidateApplication.is_deleted == False
+            # Derive stage flags from GroupStageConfig (authoritative pipeline source)
+            stage_configs_res = await self.session.execute(
+                select(GroupStageConfig).where(
+                    GroupStageConfig.group_id == gid,
+                    GroupStageConfig.state != "inactive"
+                ).order_by(GroupStageConfig.stage_order)
+            )
+            stage_configs = stage_configs_res.scalars().all()
+            stage_types = {sc.stage_type.lower() for sc in stage_configs}
+            filtration_flow = [sc.stage_type.replace("_", "-") for sc in stage_configs]
+            
+            has_assessment = "assessment" in stage_types
+            has_ai = "ai_interview" in stage_types
+            has_live = "live_interview" in stage_types
+            
+            # Fetch assigned names
+            assigned_hr_name = None
+            assigned_tech_name = None
+            if g.assigned_hr_id or g.assigned_tech_id:
+                hr_tech_ids = [uid for uid in (g.assigned_hr_id, g.assigned_tech_id) if uid]
+                if hr_tech_ids:
+                    users_res = await self.session.execute(
+                        select(OrganizationUser.id, OrganizationUser.first_name, OrganizationUser.last_name)
+                        .where(OrganizationUser.id.in_(hr_tech_ids))
                     )
-                )
-                res_flags = await self.session.execute(
-                    select(func.count(ProctoringFlag.id)).join(
-                        CandidateApplication, ProctoringFlag.application_id == CandidateApplication.id
-                    ).where(
-                        CandidateApplication.group_id == gid,
-                        CandidateApplication.is_deleted == False
-                    )
-                )
-                count = res_count.scalar() or 0
-                flags = res_flags.scalar() or 0
-                
-                # Derive stage flags from GroupStageConfig (authoritative pipeline source)
-                stage_configs_res = await self.session.execute(
-                    select(GroupStageConfig).where(
-                        GroupStageConfig.group_id == gid,
-                        GroupStageConfig.state != "inactive"
-                    ).order_by(GroupStageConfig.stage_order)
-                )
-                stage_configs = stage_configs_res.scalars().all()
-                stage_types = {sc.stage_type.lower() for sc in stage_configs}
-                filtration_flow = [sc.stage_type.replace("_", "-") for sc in stage_configs]
-                
-                has_assessment = "assessment" in stage_types
-                has_ai = "ai_interview" in stage_types
-                has_live = "live_interview" in stage_types
-                
-                # Fetch assigned names
-                assigned_hr_name = None
-                assigned_tech_name = None
-                if g.assigned_hr_id or g.assigned_tech_id:
-                    hr_tech_ids = [uid for uid in (g.assigned_hr_id, g.assigned_tech_id) if uid]
-                    if hr_tech_ids:
-                        users_res = await self.session.execute(
-                            select(OrganizationUser.id, OrganizationUser.first_name, OrganizationUser.last_name)
-                            .where(OrganizationUser.id.in_(hr_tech_ids))
-                        )
-                        user_map = {row.id: f"{row.first_name} {row.last_name}" for row in users_res.all()}
-                        assigned_hr_name = user_map.get(g.assigned_hr_id)
-                        assigned_tech_name = user_map.get(g.assigned_tech_id)
+                    user_map = {row.id: f"{row.first_name} {row.last_name}" for row in users_res.all()}
+                    assigned_hr_name = user_map.get(g.assigned_hr_id)
+                    assigned_tech_name = user_map.get(g.assigned_tech_id)
 
-                result.append(PositionGroupResponse(
-                    id=gid,
-                    name=g.group_name,
-                    candidateCount=count,
-                    status=g.status,
-                    createdDate=g.created_at,
-                    integrityIssues=flags,
-                    hasAssessment=has_assessment,
-                    hasAIInterview=has_ai,
-                    hasLiveInterview=has_live,
-                    position_id=g.position_id,
-                    assigned_hr_name=assigned_hr_name,
-                    assigned_tech_name=assigned_tech_name,
-                    filtration_flow=filtration_flow
-                ))
-            return result
-        except Exception as e:
-            print(f"Error listing position groups: {e}")
-            return []
+            result.append(PositionGroupResponse(
+                id=gid,
+                name=g.group_name,
+                candidateCount=count,
+                status=g.status,
+                createdDate=g.created_at,
+                integrityIssues=flags,
+                hasAssessment=has_assessment,
+                hasAIInterview=has_ai,
+                hasLiveInterview=has_live,
+                position_id=g.position_id,
+                assigned_hr_name=assigned_hr_name,
+                assigned_tech_name=assigned_tech_name,
+                filtration_flow=filtration_flow
+            ))
+        return result
 
     async def _require_owned(self, model, record_id: UUID, label: str) -> None:
         """Raise not found unless the record is in the caller's organization."""
@@ -2066,160 +1981,109 @@ class RecruiterService:
         """Get high-level analysis for a candidate group with real data."""
         await self._require_owned(CandidateGroup, group_id, "Group")
 
-        try:
-            # 1. Match Accuracy — scope by group via CandidateApplication, stage_type not needed here
-            q_scores = select(CandidateStageProgress.score).join(
-                CandidateApplication, CandidateStageProgress.application_id == CandidateApplication.id
+        # 1. mean cv match of the group, none when no cv was analysed
+        res_match = await self.session.execute(
+            select(func.avg(CVAnalysis.match_score)).join(
+                CandidateApplication, CVAnalysis.application_id == CandidateApplication.id
             ).where(
                 CandidateApplication.group_id == group_id,
-                CandidateStageProgress.score.isnot(None)
+                CandidateApplication.is_deleted == False,
             )
-            res_scores = await self.session.execute(q_scores)
-            scores = [float(s) for s in res_scores.scalars().all()]
-            match_acc = sum(scores) / len(scores) if scores else 0.0
+        )
+        cv_match = res_match.scalar()
 
-            # 2. Total Candidates
-            res_count = await self.session.execute(
-                select(func.count(CandidateApplication.id)).where(
-                    CandidateApplication.group_id == group_id,
-                    CandidateApplication.is_deleted == False
-                )
+        # 2. Total Candidates
+        res_count = await self.session.execute(
+            select(func.count(CandidateApplication.id)).where(
+                CandidateApplication.group_id == group_id,
+                CandidateApplication.is_deleted == False
             )
-            total = res_count.scalar() or 0
+        )
+        total = res_count.scalar() or 0
 
-            # 3. Active Phases — distinct stage_type values via GroupStageConfig join
-            res_phases = await self.session.execute(
-                select(func.count(func.distinct(GroupStageConfig.stage_type))).join(
-                    CandidateStageProgress, GroupStageConfig.stage_id == CandidateStageProgress.stage_id
-                ).join(
-                    CandidateApplication, CandidateStageProgress.application_id == CandidateApplication.id
-                ).where(
-                    CandidateApplication.group_id == group_id
-                )
+        # 3. Active Phases — distinct stage_type values via GroupStageConfig join
+        res_phases = await self.session.execute(
+            select(func.count(func.distinct(GroupStageConfig.stage_type))).join(
+                CandidateStageProgress, GroupStageConfig.stage_id == CandidateStageProgress.stage_id
+            ).join(
+                CandidateApplication, CandidateStageProgress.application_id == CandidateApplication.id
+            ).where(
+                CandidateApplication.group_id == group_id
             )
-            active_phases = res_phases.scalar() or 0
-            
-            # 4. Integrity Score: 100 - (percentage of candidates with high-risk flags)
-            res_risk = await self.session.execute(
-                select(func.count(func.distinct(CandidateApplication.id))).join(
-                    ProctoringFlag
-                ).where(
-                    CandidateApplication.group_id == group_id,
-                    ProctoringFlag.severity == "high"
-                )
+        )
+        active_phases = res_phases.scalar() or 0
+        
+        # 4. candidates with at least one proctoring flag
+        res_flagged = await self.session.execute(
+            select(func.count(func.distinct(CandidateApplication.id))).join(
+                ProctoringFlag, ProctoringFlag.application_id == CandidateApplication.id
+            ).where(
+                CandidateApplication.group_id == group_id,
+                CandidateApplication.is_deleted == False,
             )
-            high_risk_count = res_risk.scalar() or 0
-            integrity = 100.0 - (high_risk_count / max(1, total) * 100.0)
-            
-            return GroupAnalysisResponse(
-                matchAccuracy=round(match_acc, 1),
-                totalCandidates=total,
-                activePhases=active_phases,
-                integrityScore=round(integrity, 1)
-            )
-        except Exception as e:
-            print(f"Error in get_group_analysis: {e}")
-            return GroupAnalysisResponse(matchAccuracy=0, totalCandidates=0, activePhases=0, integrityScore=0)
+        )
+
+        return GroupAnalysisResponse(
+            cvMatch=None if cv_match is None else round(float(cv_match), 1),
+            totalCandidates=total,
+            activePhases=active_phases,
+            flaggedCandidates=res_flagged.scalar() or 0
+        )
 
     async def get_group_technical_ai(self, group_id: UUID) -> TechnicalAIResponse:
-        """Get combined technical and AI stats with expanded metrics."""
+        """Scores per stage type. No score means none, never zero."""
         await self._require_owned(CandidateGroup, group_id, "Group")
 
-        try:
-            # Tech: Assessment scores — join GroupStageConfig for stage_type, CandidateApplication for group
-            res_tech = await self.session.execute(
-                select(CandidateStageProgress.score).join(
+        async def stats(stage_type: str) -> dict:
+            result = await self.session.execute(
+                select(CandidateStageProgress.score, CandidateStageProgress.passed).join(
                     GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id
                 ).join(
                     CandidateApplication, CandidateStageProgress.application_id == CandidateApplication.id
                 ).where(
                     CandidateApplication.group_id == group_id,
-                    GroupStageConfig.stage_type == "assessment",
-                    CandidateStageProgress.score.isnot(None)
+                    CandidateApplication.is_deleted == False,
+                    GroupStageConfig.stage_type == stage_type,
+                    CandidateStageProgress.score.isnot(None),
                 )
             )
-            tech_scores = [float(s) for s in res_tech.scalars().all()]
-            avg_tech = sum(tech_scores) / len(tech_scores) if tech_scores else 0.0
-            pass_rate_tech = (sum(1 for s in tech_scores if s >= 70) / len(tech_scores) * 100) if tech_scores else 0.0
-            completed_tech = len(tech_scores)
+            rows = result.all()
+            verdicts = [r.passed for r in rows if r.passed is not None]
+            return {
+                "avgScore": round(sum(float(r.score) for r in rows) / len(rows), 1) if rows else None,
+                "passRate": round(100 * sum(verdicts) / len(verdicts), 1) if verdicts else None,
+                "completed": len(rows),
+            }
 
-            # AI: AI Interview scores — same join pattern
-            res_ai = await self.session.execute(
-                select(CandidateStageProgress.score).join(
-                    GroupStageConfig, CandidateStageProgress.stage_id == GroupStageConfig.stage_id
-                ).join(
-                    CandidateApplication, CandidateStageProgress.application_id == CandidateApplication.id
-                ).where(
-                    CandidateApplication.group_id == group_id,
-                    GroupStageConfig.stage_type == "ai_interview",
-                    CandidateStageProgress.score.isnot(None)
-                )
-            )
-            ai_scores = [float(s) for s in res_ai.scalars().all()]
-            avg_ai = sum(ai_scores) / len(ai_scores) if ai_scores else 0.0
-            completed_ai = len(ai_scores)
-            pass_rate_ai = (sum(1 for s in ai_scores if s >= 70) / len(ai_scores) * 100) if ai_scores else 0.0
-            
-            # Use real confidence/sentiment if available in your DB or simulate based on scores
-            # For now, derive confidence from how consistent the AI score is, or use 85+ random
-            import random
-            avg_conf = random.uniform(82, 94) if completed_ai else 0.0
-            
-            sentiment_pos = sum(1 for s in ai_scores if s >= 80)
-            sentiment_neu = sum(1 for s in ai_scores if 60 <= s < 80)
-            sentiment_neg = completed_ai - sentiment_pos - sentiment_neu
-            
-            return TechnicalAIResponse(
-                tech=TechStats(
-                    avgScore=round(avg_tech, 1), 
-                    passRate=round(pass_rate_tech, 1),
-                    completed=completed_tech
-                ),
-                ai=AIStats(
-                    avgScore=round(avg_ai, 1),
-                    avgConfidence=round(avg_conf, 1),
-                    sentimentPositive=sentiment_pos,
-                    sentimentNeutral=sentiment_neu,
-                    sentimentNegative=sentiment_neg,
-                    completed=completed_ai,
-                    passRate=round(pass_rate_ai, 1)
-                )
-            )
-        except Exception as e:
-            print(f"Error in get_group_technical_ai: {e}")
-            return TechnicalAIResponse(
-                tech=TechStats(avgScore=0, passRate=0, completed=0),
-                ai=AIStats(avgScore=0, avgConfidence=0, sentimentPositive=0, sentimentNeutral=0, sentimentNegative=0, completed=0, passRate=0)
-            )
+        return TechnicalAIResponse(
+            tech=TechStats(**await stats("assessment")),
+            ai=AIStats(**await stats("ai_interview")),
+        )
 
     async def get_group_risks(self, group_id: UUID) -> RiskBreakdownResponse:
         """Get integrity risks for a candidate group."""
         await self._require_owned(CandidateGroup, group_id, "Group")
 
-        try:
-            q_risks = select(ProctoringFlag.severity).join(
-                CandidateApplication, ProctoringFlag.application_id == CandidateApplication.id
-            ).where(
-                CandidateApplication.group_id == group_id,
-                CandidateApplication.is_deleted == False
-            )
-            
-            res_risks = await self.session.execute(q_risks)
-            flags = res_risks.scalars().all()
-            
-            high = sum(1 for f in flags if str(f).lower() == 'high')
-            medium = sum(1 for f in flags if str(f).lower() == 'medium')
-            low = sum(1 for f in flags if str(f).lower() == 'low')
-            
-            return RiskBreakdownResponse(
-                high=high,
-                medium=medium,
-                low=low,
-                cheatingDetected=len(flags)
-            )
-        except Exception as e:
-            print(f"Error in get_group_risks: {e}")
-            return RiskBreakdownResponse(high=0, medium=0, low=0, cheatingDetected=0)
+        q_risks = select(ProctoringFlag.severity).join(
+            CandidateApplication, ProctoringFlag.application_id == CandidateApplication.id
+        ).where(
+            CandidateApplication.group_id == group_id,
+            CandidateApplication.is_deleted == False
+        )
+        
+        res_risks = await self.session.execute(q_risks)
+        flags = res_risks.scalars().all()
+        
+        high = sum(1 for f in flags if str(f).lower() == 'high')
+        medium = sum(1 for f in flags if str(f).lower() == 'medium')
+        low = sum(1 for f in flags if str(f).lower() == 'low')
+        
+        return RiskBreakdownResponse(
+            high=high,
+            medium=medium,
+            low=low,
+            cheatingDetected=len(flags)
+        )
 
     async def get_analytics(self, user_id: UUID) -> RecruiterAnalyticsResponse:
         """Get analytics for the recruiter dashboard."""
