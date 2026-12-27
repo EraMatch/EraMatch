@@ -6,6 +6,7 @@ Environment variables and settings.
 
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 _ENV_FILE = Path(__file__).parent / ".env"
@@ -36,9 +37,7 @@ class Settings(BaseSettings):
 
     # Webhook
     BACKEND_WEBHOOK_URL: str = "http://127.0.0.1:8000/api/v1/webhooks/cv-parsed"
-    WEBHOOK_SECRET: str = (
-        "shared-secret-change-me"  # Same as AI_SERVICE_WEBHOOK_SECRET in backend
-    )
+    WEBHOOK_SECRET: str = Field(min_length=1)  # required, same value as the backend's
 
     # Ollama Cloud settings
     OLLAMA_HOST: str = "https://ollama.com"
@@ -72,7 +71,7 @@ class Settings(BaseSettings):
     BACKEND_API_URL: str = "http://127.0.0.1:8000"
 
     # engines, overridden per organization by the ai settings
-    OCR_ENGINE: str = "ocria-nano"  # ocria-nano | tesseract
+    OCR_ENGINE: str = "ocria-nano"  # ocria-nano | tesseract | none
     STT_ENGINE: str = "midad"  # midad (arabic only, whisper otherwise) | whisper
     MIDAD_MODEL_REPO: str = "ehabnegm/Midad"
     MIDAD_MODEL_DIR: str = ""  # local copy, skips the download
