@@ -14,6 +14,7 @@ export type AISettingsState = {
     options: { tasks: string[]; providers: string[]; ocr_engines: string[]; stt_engines: string[] };
     keys: Record<string, boolean | null>;
     not_served: string[];
+    defaults: Record<string, string>;
 };
 export type SettingChange = { path: string; before: unknown; after: unknown };
 export type HistoryEntry = {

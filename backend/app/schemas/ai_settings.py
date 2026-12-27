@@ -12,7 +12,7 @@ Task = Literal[
 ]
 Provider = Literal["nvidia", "ollama"]
 OcrEngine = Literal["ocria_nano", "none"]
-SttEngine = Literal["google_stt", "faster_whisper_local"]
+SttEngine = Literal["faster_whisper_local"]
 
 # a model name, never an address
 MODEL_PATTERN = r"^[A-Za-z0-9](?:/?[A-Za-z0-9._:-]){0,99}$"

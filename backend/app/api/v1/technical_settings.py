@@ -78,6 +78,7 @@ async def read_settings(session: DbSession, user: TechnicalAdmin):
         "version": await service.current_version(session, user.organization_id),
         "options": service.OPTIONS,
         "keys": await service.key_status(),
+        "defaults": await service.default_models(),
     }
 
 

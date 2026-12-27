@@ -590,7 +590,7 @@ async def get_assessment_config(
     )
 
 
-@router.post("/start", response_model=StartAssessmentResponse)
+@router.post("/start", response_model=StartAssessmentResponse, dependencies=[Depends(require_consent)])
 async def start_assessment_session(
     request: StartAssessmentRequest,
     candidate: CurrentCandidate,
@@ -1715,7 +1715,7 @@ async def _is_duplicate_integrity_event(
     return res.mappings().first() is not None
 
 
-@router.post("/integrity-event", response_model=IntegrityEventResponse)
+@router.post("/integrity-event", response_model=IntegrityEventResponse, dependencies=[Depends(require_consent)])
 async def report_integrity_event(
     request: IntegrityEventRequest,
     candidate: CurrentCandidate,
