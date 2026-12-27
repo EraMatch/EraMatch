@@ -50,10 +50,11 @@ export interface CloseResponse {
     unfinished?: { application_id: string; name: string }[];
 }
 
-export type TabKey = 'needs_you' | 'ready' | 'decided' | 'not_completed';
+export type TabKey = 'needs_you' | 'ready' | 'held' | 'decided' | 'not_completed';
 export const TABS: { key: TabKey; label: string }[] = [
     { key: 'needs_you', label: 'Needs you' },
     { key: 'ready', label: 'Ready to decide' },
+    { key: 'held', label: 'On hold' },
     { key: 'decided', label: 'Decided' },
     { key: 'not_completed', label: 'Not completed' },
 ];
@@ -63,6 +64,7 @@ export function resultStage(stageKey: string): ResultStage {
 }
 
 export function tabOf(item: ResultItem): TabKey | null {
+    if (item.decision === 'held') return 'held';
     if (item.decision !== 'undecided') return 'decided';
     switch (item.grading_status) {
         case 'grading_failed':

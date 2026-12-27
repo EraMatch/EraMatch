@@ -16,7 +16,8 @@ interface StageNavigatorProps {
     items: StageNavItem[];
     selected: StageKey;
     onSelect: (key: StageKey) => void;
-    onConfigure: (key: StageKey) => void;
+    // left out for roles that can not set a stage up
+    onConfigure?: (key: StageKey) => void;
 }
 
 const ICONS: Record<string, typeof FileText> = {
@@ -32,16 +33,16 @@ function isLocked(lifecycle: StageNavItem['lifecycle']): boolean {
 
 export function StageNavigator({ items, selected, onSelect, onConfigure }: StageNavigatorProps) {
     return (
-        <div className="flex items-stretch gap-3 overflow-x-auto pb-1" role="tablist" aria-label="Pipeline stages">
+        <div className="grid grid-cols-2 gap-3 pb-1 sm:flex sm:items-stretch sm:overflow-x-auto" role="tablist" aria-label="Pipeline stages">
             {items.map((item) => {
                 const Icon = ICONS[item.key] ?? FileText;
                 const active = selected === item.key;
                 const locked = isLocked(item.lifecycle);
-                const showConfig = item.key !== 'overview';
+                const showConfig = !!onConfigure && item.key !== 'overview';
                 return (
                     <div
                         key={item.key}
-                        className={`relative flex min-w-[200px] flex-col rounded-[14px] border p-4 transition-all ${
+                        className={`relative flex min-w-0 flex-col rounded-[14px] border p-4 transition-all sm:min-w-[200px] ${
                             active
                                 ? "flex-[1.3] border-[#6366f1] bg-[#f5f3ff] shadow-sm"
                                 : "flex-1 border-gray-200 bg-white hover:border-gray-300"
@@ -79,7 +80,7 @@ export function StageNavigator({ items, selected, onSelect, onConfigure }: Stage
                             <button
                                 type="button"
                                 aria-label={`Configure ${item.label}`}
-                                onClick={() => onConfigure(item.key)}
+                                onClick={() => onConfigure?.(item.key)}
                                 className="absolute right-2 top-2 rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#6366f1]"
                             >
                                 <Settings size={14} />

@@ -513,6 +513,12 @@ export const recruiterService = {
         });
     },
 
+    getCandidateNotes: async (applicationId: string) =>
+        fetchAPI<{ id: string; content: string; author_name: string | null; created_at: string }[]>(`/recruiter/candidate_note/${applicationId}`),
+
+    addCandidateNote: async (application_id: string, content: string) =>
+        fetchAPI('/recruiter/candidate_note', { method: 'POST', body: JSON.stringify({ application_id, content }) }),
+
     updateGroup: async (groupId: string, data: { name?: string; status?: string; filtration_flow?: string[]; github_questions_count?: number }) => {
         return fetchAPI<any>(`/recruiter/groups/${groupId}`, {
             method: 'PATCH',

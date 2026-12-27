@@ -661,6 +661,8 @@ class GroupService:
                 PipelineStage(
                     id=st_type.replace("_", "-"),
                     name=st_name,
+                    start_date=gsc.started_at if gsc else None,
+                    actual_end_date=gsc.closed_at if gsc else None,
                     completed=completed_c,
                     total=total_c,
                     pending=pending_c,
@@ -1500,15 +1502,25 @@ class GroupService:
     async def delete_group(self, group_id: UUID, request: GroupDeleteRequest) -> None:
         """Improved group deletion with configurable candidate actions."""
         group = await self._get_group(group_id)
-        gid_str = str(group_id)
+        await results.check_decider(self.session, self.user, group)
 
         # 1. Handle candidates
         if request.action == "reject":
-            # Reject and unlink
+            # a rejection is a decision, recorded the same as anywhere else
+            apps_res = await self.session.execute(
+                select(CandidateApplication).where(
+                    CandidateApplication.group_id == group_id,
+                    CandidateApplication.is_deleted == False,
+                    CandidateApplication.status.notin_(["rejected", "offered", "hired", "withdrawn"]),
+                )
+            )
+            for app in apps_res.scalars().all():
+                await results.reject_on_archive(self.session, self.user, app, "group deleted")
+            await self.session.flush()
             await self.session.execute(
                 update(CandidateApplication)
                 .where(CandidateApplication.group_id == group_id)
-                .values(status="rejected", group_id=None)
+                .values(group_id=None)
             )
         elif request.action == "transfer" and request.transfer_group_id:
             # Move to another group
@@ -1570,6 +1582,7 @@ class GroupService:
         a duplicate final-decision email to anyone who was rejected mid-pipeline.
         """
         group = await self._get_group(group_id)
+        await results.check_decider(self.session, self.user, group)
 
         # Validate every stage is closed
         stages_res = await self.session.execute(
@@ -1599,7 +1612,7 @@ class GroupService:
                 select(CandidateApplication).where(
                     CandidateApplication.group_id == group_id,
                     CandidateApplication.is_deleted == False,
-                    CandidateApplication.status.notin_(["rejected", "offered", "hired"]),
+                    CandidateApplication.status.notin_(["rejected", "offered", "hired", "withdrawn"]),
                 )
             )
             apps = apps_res.scalars().all()
@@ -1639,6 +1652,7 @@ class GroupService:
     async def rename_group(self, group_id: UUID, new_name: str) -> GroupDetailResponse:
         """Rename a group."""
         group = await self._get_group(group_id)
+        await results.check_decider(self.session, self.user, group)
         group.group_name = new_name
         self.session.add(group)
         await self.session.commit()
@@ -2366,6 +2380,27 @@ class GroupService:
         await self.session.refresh(note)
 
         return CandidateNoteResponse(status=1, note_id=note.id)
+
+    async def list_candidate_notes(self, application_id: UUID) -> list[dict]:
+        app = await self.session.get(CandidateApplication, application_id)
+        if not app or app.organization_id != self.org_id:
+            raise NotFoundException("Application not found")
+        res = await self.session.execute(
+            select(RecruiterNote, OrganizationUser)
+            .outerjoin(OrganizationUser, RecruiterNote.author_id == OrganizationUser.id)
+            .where(RecruiterNote.application_id == application_id)
+            .order_by(RecruiterNote.created_at)
+        )
+        return [
+            {
+                "id": note.id,
+                "content": note.content,
+                # an admin has no user row
+                "author_name": f"{user.first_name} {user.last_name}".strip() if user else None,
+                "created_at": note.created_at,
+            }
+            for note, user in res.all()
+        ]
 
     # ── 11. GET /candidate/details ───────────────────────────────────────────
 
@@ -3106,6 +3141,8 @@ class GroupService:
     async def update_group(self, group_id: UUID, data: GroupUpdateRequest) -> GroupDetailResponse:
         """Update a group."""
         group = await self._get_group(group_id)
+        if data.name or data.status:
+            await results.check_decider(self.session, self.user, group)
 
         # Only technical recruiters can modify the filtration flow
         if data.filtration_flow is not None:
@@ -3543,8 +3580,22 @@ class GroupService:
             )
         )
         application = app_res.scalars().first()
-        if not application:
+        if not application or application.group_id != group_id:
             raise NotFoundException("Candidate application not found")
+        if application.status in ("rejected", "holded", "withdrawn"):
+            raise BadRequestException("This candidate is not moving forward, so no interview can be opened.")
+
+        # one waiting session per person, a second click must not add another
+        waiting = await self.session.execute(
+            select(LiV2Session.id).where(
+                LiV2Session.application_id == data.application_id,
+                LiV2Session.group_id == group_id,
+                LiV2Session.state == "pending",
+            )
+        )
+        existing = waiting.scalars().first()
+        if existing:
+            return {"status": "success", "session_id": str(existing)}
 
         room_name = f"li-v2-{secrets.token_hex(6)}"
 
@@ -3578,7 +3629,7 @@ class GroupService:
             prog = prog_res.scalars().first()
             if prog:
                 prog.status = "unlocked"
-                prog.unlocked_at = datetime.now(timezone.utc)
+                prog.unlocked_at = results.now()
                 prog.session_id = new_session.id
                 prog.session_type = "live_interview"
                 self.session.add(prog)

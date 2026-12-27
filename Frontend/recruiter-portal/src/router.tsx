@@ -301,17 +301,13 @@ const GroupOverviewWrapper = () => {
         });
     }
 
-    // Default is the full-featured EnhancedGroupOverviewV2 cockpit (per-stage config,
-    // correct back-nav, scheduling, offers). The newer results-oriented GroupPageShell
-    // is opt-in via ?shell=1 until it reaches feature parity.
-    const useShell = searchParams.get('shell') === '1';
-
-    if (useShell) {
+    // the old page stays reachable with ?old=1 for one release
+    if (searchParams.get('old') !== '1') {
         return (
             <GroupPageShell
                 groupId={groupId ?? ''}
+                recruiterType={recruiterType}
                 onBack={() => navigate(-1)}
-                onOpenCandidate={(_appId, candId) => navigate(`/recruiter/candidates/${candId}`)}
             />
         );
     }
