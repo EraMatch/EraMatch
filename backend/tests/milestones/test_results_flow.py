@@ -133,7 +133,7 @@ async def test_one_score_reads_the_same_on_every_screen(portal):
         assert (seen["meets_criteria"], seen["score"]) == (passed, 65)
 
         item, row, seen = await screens(blank)
-        assert (item["verdict"], item["effective_score"]) == ("not_graded", None)
+        assert (item["verdict"], item["effective_score"], item["pass_mark"]) == ("not_graded", None, mark)
         assert (row["assessment"]["score"], row["assessment"]["passed"], row["meets_criteria"]) == (None, None, False)
         assert row["verdict"] in ("not_graded", "pending")
         assert (seen["score"], seen["meets_criteria"]) == (None, False)
