@@ -65,6 +65,10 @@ class LLMUnavailable(LLMError):
     """no provider answered, or the daily limit is reached."""
 
 
+class SameGrader(LLMError):
+    """both graders resolve to one model, the second grade is refused."""
+
+
 class LLMInvalidOutput(LLMError, ValueError):
     """a provider answered but not in the asked shape."""
 
@@ -118,16 +122,30 @@ def _env_model(provider: str, task: str) -> str:
 
 
 def _plan(task: str, chosen: dict, ollama_model: str | None) -> list[tuple[str, str]]:
-    """providers to try, in order, with the model for each."""
-    models = {"nvidia": _env_model("nvidia", task), "ollama": ollama_model or _env_model("ollama", task)}
-    order = ["nvidia", "ollama"]
+    """providers to try, in order, with the model for each.
+
+    the organization's model and fallback when set, env models otherwise.
+    """
+    env = {"nvidia": _env_model("nvidia", task), "ollama": ollama_model or _env_model("ollama", task)}
+    plan = list(env.items())
     provider = chosen.get("provider")
-    if provider in models:
-        order.remove(provider)
-        order.insert(0, provider)
-        if chosen.get("model"):
-            models[provider] = chosen["model"]
-    return [(p, models[p]) for p in order if p != "nvidia" or settings.NVIDIA_API_KEY]
+    if provider in env:
+        first = (provider, chosen.get("model") or env[provider])
+        second = chosen.get("fallback") or {}
+        if second.get("provider") in env and second.get("model"):
+            plan = [first, (second["provider"], second["model"])]
+        else:
+            plan = [first] + [p for p in plan if p[0] != provider]
+    return [(p, m) for p, m in dict.fromkeys(plan) if p != "nvidia" or settings.NVIDIA_API_KEY]
+
+
+def _second_grader(plan: list, models: dict) -> list:
+    """never grade twice with the first grader's model."""
+    first = _plan("grading_a", models.get("grading_a") or {}, None)[:1]
+    if plan[:1] == first:
+        logger.error("grading_a and grading_b resolve to %s, refusing the second grade", first)
+        raise SameGrader("both graders resolve to the same model")
+    return [p for p in plan if p not in first]
 
 
 async def _throttle_nvidia() -> None:
@@ -257,6 +275,8 @@ async def complete(
         json.dumps(messages, sort_keys=True).encode()
     ).hexdigest()[:12]
     plan = _plan(task, chosen, model)
+    if task == "grading_b":
+        plan = _second_grader(plan, org_settings.get("models") or {})
 
     cache_key = hashlib.sha256(
         json.dumps([organization_id, task, plan, messages, schema, max_tokens], sort_keys=True).encode()

@@ -110,3 +110,79 @@ def test_organization_settings_choose_the_model(server, monkeypatch):
     server["route"] = lambda p, r: ollama("x")
     run(llm_client.complete("ranking", MESSAGES, organization_id="org"))
     assert server["calls"] == [("ollama", "picked")]
+
+
+def backend(monkeypatch, saved):
+    """a backend that serves saved["value"], and both providers."""
+    monkeypatch.setattr(settings, "BACKEND_API_URL", "http://backend.test")
+    used = []
+
+    def handler(request):
+        if request.url.host == "backend.test":
+            assert request.url.params["organization_id"] == "org"
+            assert request.headers["X-Service-Key"] == settings.AI_SERVICE_KEY
+            if saved["value"] is None:
+                raise httpx.ConnectError("down", request=request)
+            return httpx.Response(200, json=saved["value"])
+        model = json.loads(request.content)["model"]
+        used.append(model)
+        if model.startswith("broken"):
+            return httpx.Response(404)
+        return (nvidia if request.url.host == "nvidia.test" else ollama)("x")
+
+    monkeypatch.setattr(llm_client, "_transport", httpx.MockTransport(handler))
+    return used
+
+
+def choice(model, fallback=None):
+    value = {"provider": "nvidia", "model": model}
+    if fallback:
+        value["fallback"] = {"provider": "ollama", "model": fallback}
+    return value
+
+
+def test_a_changed_setting_is_used_after_the_cache_time(server, monkeypatch):
+    saved = {"value": {"models": {"ranking": choice("first")}}}
+    used = backend(monkeypatch, saved)
+    clock = [1000.0]
+    monkeypatch.setattr(llm_client.time, "monotonic", lambda: clock[0])
+
+    def ask():
+        run(llm_client.complete("ranking", MESSAGES, organization_id="org", temperature=1))
+
+    ask()
+    saved["value"] = {"models": {"ranking": choice("second")}}
+    ask()
+    clock[0] += llm_client.SETTINGS_TTL + 1
+    ask()
+    assert used == ["first", "first", "second"]
+
+
+def test_env_models_when_settings_are_down(server, monkeypatch):
+    used = backend(monkeypatch, {"value": None})
+    run(llm_client.complete("ranking", MESSAGES, organization_id="org"))
+    assert used == [settings.NVIDIA_MODEL]
+
+
+def test_the_saved_fallback_is_used(server, monkeypatch):
+    used = backend(monkeypatch, {"value": {"models": {"ranking": choice("broken", "spare")}}})
+    run(llm_client.complete("ranking", MESSAGES, organization_id="org"))
+    assert used == ["broken", "spare"]
+
+
+def test_second_grader_is_refused_when_it_would_be_the_same_model(server, monkeypatch):
+    # b set by the organization to what a gets from env
+    saved = {"value": {"models": {"grading_b": choice(settings.NVIDIA_GRADING_A_MODEL)}}}
+    used = backend(monkeypatch, saved)
+    with pytest.raises(llm_client.SameGrader):
+        run(llm_client.complete("grading_b", MESSAGES, organization_id="org"))
+    assert used == []
+
+
+def test_second_grader_never_falls_back_to_the_first_model(server, monkeypatch):
+    saved = {"value": {"models": {"grading_a": choice("one"), "grading_b": choice("broken", "x")}}}
+    saved["value"]["models"]["grading_b"]["fallback"] = {"provider": "nvidia", "model": "one"}
+    used = backend(monkeypatch, saved)
+    with pytest.raises(llm_client.LLMUnavailable):
+        run(llm_client.complete("grading_b", MESSAGES, organization_id="org"))
+    assert used == ["broken"]

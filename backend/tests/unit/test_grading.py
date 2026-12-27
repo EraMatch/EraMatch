@@ -62,6 +62,19 @@ async def test_same_model_twice_is_not_agreement(monkeypatch):
     assert result.reason == "graders_not_independent"
 
 
+@pytest.mark.asyncio
+async def test_a_refused_second_grader_leaves_it_to_a_person(monkeypatch):
+    async def complete(*args, **kwargs):
+        raise llm.AISameGrader("same model")
+
+    monkeypatch.setattr(llm, "complete", complete)
+    result = await engine.grade("q", ANSWER, CHECKS)
+    assert (result.status, result.score) == ("needs_review", None)
+    assert result.reason == "graders_not_independent"
+    decided = engine.apply_person(result, {c["id"]: "met" for c in CHECKS})
+    assert decided.score == 100
+
+
 def test_a_stage_reports_its_most_urgent_reason():
     assert engine.stage_reason([None, "graders_disagree", "checks_not_approved"]) == "checks_not_approved"
     assert engine.stage_reason([None]) == "answers_pending"

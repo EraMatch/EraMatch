@@ -15,7 +15,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from services.llm_client import LLMError, chat_completion, complete
+from services.llm_client import LLMError, SameGrader, chat_completion, complete
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -97,6 +97,8 @@ async def complete_task(request: CompleteRequest):
     except ValueError as exc:
         status = 502 if isinstance(exc, LLMError) else 422
         raise HTTPException(status_code=status, detail=str(exc))
+    except SameGrader as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except LLMError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     return asdict(result)

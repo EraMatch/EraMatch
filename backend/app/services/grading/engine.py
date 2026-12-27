@@ -209,6 +209,11 @@ async def _grade(question, answer, checks, organization_id, check_version) -> Gr
         )
         verdicts = [{v["id"]: v for v in r["data"]["checks"]} for r in replies]
         models = [f"{r['provider']}:{r['model']}" for r in replies]
+    except llm.AISameGrader:
+        open_checks = [{**c, "verdict": "unresolved"} for c in checks]
+        result = total(open_checks, check_version=check_version)
+        result.error, result.reason = "both graders ran on the same model", "graders_not_independent"
+        return result
     except (llm.AIUnavailable, llm.AIInvalidOutput, KeyError, TypeError) as exc:
         return GradeResult(
             "grading_failed", error=f"{type(exc).__name__}: {exc}"[:300], check_version=check_version
