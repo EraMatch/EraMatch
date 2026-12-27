@@ -24,6 +24,7 @@ import { ActivityLogPanel } from './ActivityLogPanel';
 import { ReviewMode } from './review/ReviewMode';
 import { ScheduleInterviewModal } from './ScheduleInterviewModal';
 import { stageScore } from './results/recruiterMath';
+import { saveGroupAssessment } from './results/saveAssessment';
 import { GradingChecks, MissingChecksWarning, hasChecks } from './results/GradingChecks';
 import { resultStage } from './results/queueRules';
 import { Dialog, DialogContent, DialogTitle } from '../../ui/dialog';
@@ -841,88 +842,16 @@ export function EnhancedGroupOverviewV2({
 
   const handleSaveAssessment = async (assessment: any) => {
     try {
-      const existingAssessmentId = assessment.id && !assessment.id.toString().startsWith('assessment-')
-        ? assessment.id
-        : groupAssessments.find((item) => item?.id && !item.id.toString().startsWith('assessment-'))?.id;
-
-      showToast(existingAssessmentId ? 'Updating assessment...' : 'Saving assessment...');
-
-      const payload = {
-        position_id: positionId, // From component state fetched on mount
-        group_id: groupId,
-        title: assessment.config.title,
-        description: assessment.config.description,
-        duration_minutes: assessment.config.duration,
-        passing_score: assessment.config.passingScore,
-        difficulty_level: assessment.config.difficulty,
-        randomizeQuestions: assessment.config.randomizeQuestions,
-        proctoring: assessment.config.proctoring,
-        showResults: assessment.config.showResults,
-        allowReview: assessment.config.allowReview,
-        sections: assessment.sections
-      };
-
-      if (existingAssessmentId) {
-        await api.recruiter.updateAssessment(existingAssessmentId, payload);
-        const updatedAssessments = groupAssessments.map((item) =>
-          item.id === existingAssessmentId ? { ...assessment, id: existingAssessmentId, status: item.status || 'draft' } : item
-        );
-        setGroupAssessments(updatedAssessments);
-        showToast(`Assessment "${assessment.config.title}" updated successfully!`);
-      } else {
-        try {
-          const response = await api.recruiter.saveAssessment(payload);
-          const newAssessment = {
-            ...assessment,
-            id: response.assessment_id || `assessment-${Date.now()}`,
-            groupId,
-            createdAt: new Date().toISOString(),
-            createdBy: assignedRecruiter,
-            status: 'draft'
-          };
-          setGroupAssessments([...groupAssessments, newAssessment]);
-          showToast(`Assessment "${assessment.config.title}" created successfully!`);
-        } catch (createError) {
-          const errorMessage = createError instanceof Error ? createError.message : String(createError);
-          const hasSingleAssessmentConstraint = errorMessage.includes('Only one assessment can be created for this group');
-          
-          let fallbackAssessmentId = groupAssessments.find((item) => item?.id && !item.id.toString().startsWith('assessment-'))?.id;
-          if (hasSingleAssessmentConstraint) {
-            const match = errorMessage.match(/Existing ID: ([\w-]+)/);
-            if (match && match[1]) {
-              fallbackAssessmentId = match[1];
-            }
-          }
-
-          if (!hasSingleAssessmentConstraint || !fallbackAssessmentId) {
-            throw createError;
-          }
-
-          await api.recruiter.updateAssessment(fallbackAssessmentId, payload);
-          let itemFound = false;
-          const updatedAssessments = groupAssessments.map((item) => {
-            if (item.id === fallbackAssessmentId) {
-              itemFound = true;
-              return { ...assessment, id: fallbackAssessmentId, status: item.status || 'draft' };
-            }
-            return item;
-          });
-          
-          if (!itemFound) {
-            updatedAssessments.push({
-              ...assessment,
-              id: fallbackAssessmentId,
-              groupId,
-              createdAt: new Date().toISOString(),
-              createdBy: assignedRecruiter,
-              status: 'draft'
-            });
-          }
-          
-          setGroupAssessments(updatedAssessments);
-          showToast(`Assessment "${assessment.config.title}" updated successfully!`);
-        }
-      }
+      showToast('Saving assessment...');
+      const saved = await saveGroupAssessment(assessment, positionId, groupId, groupAssessments);
+      const previous = groupAssessments.find((item) => item.id === saved.id);
+      const next = previous
+        ? { ...assessment, id: saved.id, status: previous.status || 'draft' }
+        : { ...assessment, id: saved.id, groupId, createdAt: new Date().toISOString(), createdBy: assignedRecruiter, status: 'draft' };
+      setGroupAssessments(previous
+        ? groupAssessments.map((item) => (item.id === saved.id ? next : item))
+        : [...groupAssessments, next]);
+      showToast(`Assessment "${assessment.config.title}" ${saved.updated ? 'updated' : 'created'} successfully!`);
 
       setShowAssessmentCreation(false);
       setEditingAssessmentData(null);
