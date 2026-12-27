@@ -126,7 +126,8 @@ export function CandidateHomePage({
           </div>
 
           {/* Notifications Bell */}
-          <div className="relative">
+          <div className="relative flex items-center gap-[12px]">
+            <a href="/outcomes" className="text-[14px] font-medium text-[#4F55C9] hover:underline">My applications</a>
             <button className="relative w-[40px] h-[40px] rounded-full hover:bg-[#f3f4f6] flex items-center justify-center transition-colors">
               <Bell size={20} className="text-[#6b7280]" />
               {unreadCount > 0 && (

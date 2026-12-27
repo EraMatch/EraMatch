@@ -1,6 +1,28 @@
 import { fetchAPI } from './client';
 
+export interface Consent {
+    version: string;
+    text: string[];
+    accepted: boolean;
+}
+
+export interface Outcome {
+    position_title: string;
+    stage: string;
+    state: 'submitted' | 'under_review' | 'next_stage' | 'not_selected' | 'offer';
+    updated_at: string | null;
+    next_step: string | null;
+    // needed to answer an offer
+    offer_id?: string;
+}
+
 export const candidateService = {
+    getConsent: async () => fetchAPI<Consent>('/candidate/consent'),
+    acceptConsent: async (version: string) =>
+        fetchAPI<Consent>('/candidate/consent', { method: 'POST', body: JSON.stringify({ version }) }),
+    getOutcomes: async () => fetchAPI<Outcome[]>('/candidate/outcomes'),
+    respondToOffer: async (offerId: string, accept: boolean) =>
+        fetchAPI(`/candidate/offers/${offerId}/respond`, { method: 'POST', body: JSON.stringify({ accept }) }),
     getHome: async () => fetchAPI('/candidate/home'),
     getAssessments: async () => fetchAPI('/candidate/assessments'),
     getProfile: async () => fetchAPI('/candidate/profile'),
