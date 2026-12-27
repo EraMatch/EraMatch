@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.109.0",
     "uvicorn[standard]>=0.27.0",
-    "sqlmodel>=0.0.14",
+    "sqlmodel==0.0.32",
     "sqlalchemy[asyncio]>=2.0.46,<2.1",
     "pydantic-settings>=2.1.0",
     "python-jose[cryptography]>=3.3.0",
@@ -17,6 +17,7 @@ dependencies = [
     "python-multipart>=0.0.6",
     "fastapi-mail>=1.4.1",
     "psycopg2-binary>=2.9.11",
+    "alembic>=1.13,<2",
     "pydantic[email]>=2.12",
     "email-validator>=2.3.0",
     "langchain-core>=0.2.0",
