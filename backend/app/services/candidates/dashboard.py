@@ -81,7 +81,12 @@ class CandidateDashboardService:
                     pr.name as project_name,
                     pr.description as project_description,
                     cg.group_id,
-                    cg.group_name
+                    cg.group_name,
+                    EXISTS (
+                        SELECT 1 FROM candidate_pipeline_progress p2
+                        WHERE p2.application_id = ca.application_id
+                          AND p2.decision = 'rejected' AND p2.decision_sent_at IS NOT NULL
+                    ) AS told
                 FROM candidate_applications ca
                 LEFT JOIN positions p ON ca.position_id = p.position_id
                 LEFT JOIN projects pr ON p.project_id = pr.project_id
@@ -121,7 +126,10 @@ class CandidateDashboardService:
             
             application = {
                 "application_id": str(app_row[0]),
-                "status": app_row[1],
+                # a hold is never shown, a rejection only once it was sent
+                "status": "screening"
+                if app_row[1] == "holded" or (app_row[1] == "rejected" and not app_row[12])
+                else app_row[1],
                 "applied_at": app_row[2].isoformat() if app_row[2] else None,
             }
             
@@ -160,10 +168,9 @@ class CandidateDashboardService:
                             CASE
                                 WHEN COALESCE(cpp.status, 'locked') = 'completed' THEN 'completed'
                                 WHEN gps.stage_type = 'assessment' THEN COALESCE(cpp.status, 'locked')
-                                WHEN COALESCE(gps.state, 'not_started') = 'active' THEN COALESCE(cpp.status, 'locked')
+                                WHEN gps.state = 'active' OR cpp.extended_until > (NOW() AT TIME ZONE 'UTC') THEN COALESCE(cpp.status, 'locked')
                                 ELSE 'locked'
                             END as progress_status,
-                            cpp.score,
                             cpp.started_at,
                             cpp.completed_at,
                             -- Get title from appropriate config table
@@ -190,7 +197,7 @@ class CandidateDashboardService:
                     progress_status = row[6] or "locked"
                     
                     # Create human-readable title
-                    title = row[10] or stage_name or stage_type.replace("_", " ").title()
+                    title = row[9] or stage_name or stage_type.replace("_", " ").title()
                     
                     stage_data = {
                         "stage_id": str(row[0]),
@@ -198,9 +205,8 @@ class CandidateDashboardService:
                         "stage_order": stage_order,
                         "status": progress_status,
                         "title": title,
-                        "score": float(row[7]) if row[7] else None,
-                        "started_at": row[8].isoformat() if row[8] else None,
-                        "completed_at": row[9].isoformat() if row[9] else None,
+                        "started_at": row[7].isoformat() if row[7] else None,
+                        "completed_at": row[8].isoformat() if row[8] else None,
                     }
                     stages.append(stage_data)
                     
@@ -217,7 +223,7 @@ class CandidateDashboardService:
                         "id": notif_id,
                         "type": "success",
                         "title": f"{stg['title']} Completed",
-                        "message": f"You have successfully completed {stg['title']}.",
+                        "message": f"The {stg['title']} stage is finished for you. We will share the outcome here.",
                         "time": stg.get("completed_at", ""),
                         "read": True,
                     })
@@ -308,7 +314,7 @@ class CandidateDashboardService:
                     CASE
                         WHEN COALESCE(cpp.status, 'locked') = 'completed' THEN 'completed'
                         WHEN gps.stage_type = 'assessment' THEN COALESCE(cpp.status, 'locked')
-                        WHEN COALESCE(gps.state, 'not_started') = 'active' THEN COALESCE(cpp.status, 'locked')
+                        WHEN gps.state = 'active' OR cpp.extended_until > (NOW() AT TIME ZONE 'UTC') THEN COALESCE(cpp.status, 'locked')
                         ELSE 'locked'
                     END as progress_status,
                     CASE gps.stage_type
