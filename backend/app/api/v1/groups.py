@@ -335,6 +335,12 @@ async def add_candidate_note(
     return await svc.add_candidate_note(body)
 
 
+@router.get("/recruiter/candidate_note/{application_id}")
+async def list_candidate_notes(application_id: UUID, session: DbSession, current_user: RecruiterUser):
+    """Notes the team left on one application, oldest first."""
+    return await GroupService(session, current_user).list_candidate_notes(application_id)
+
+
 # ─── Candidate Details ──────────────────────────────────────────────────────
 
 @router.get(

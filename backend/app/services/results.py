@@ -1009,7 +1009,9 @@ async def held_stage(
     return next((s for s in reversed(stages) if s.stage_id in held), None)
 
 
-async def reject_on_archive(session: AsyncSession, user: User, app: CandidateApplication) -> None:
+async def reject_on_archive(
+    session: AsyncSession, user: User, app: CandidateApplication, reason: str = "group archived"
+) -> None:
     """The group is over: whoever is left is told no, whatever stage they reached."""
     res = await session.execute(
         select(CandidateStageProgress)
@@ -1020,7 +1022,6 @@ async def reject_on_archive(session: AsyncSession, user: User, app: CandidateApp
         .with_for_update(of=CandidateStageProgress)
     )
     p = res.scalars().first()
-    reason = "group archived"
     add_event(
         session, app, p.stage_id if p else None, "decision", p.decision if p else app.status, "rejected",
         user=user, reason=reason,
