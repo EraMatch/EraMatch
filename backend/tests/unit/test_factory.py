@@ -28,7 +28,7 @@ def test_same_seed_same_checksum(story):
     assert build(8, "story").checksum() != story.checksum()
 
 
-@pytest.mark.parametrize("profile,candidates", [("story", 15), ("states", 108), ("demo", 55), ("volume", 1000)])
+@pytest.mark.parametrize("profile,candidates", [("story", 16), ("states", 108), ("demo", 34), ("volume", 1000)])
 def test_every_profile_is_consistent(profile, candidates):
     ds = build(7, profile)
     assert len(ds.rows["candidate_profiles"]) == candidates
@@ -98,7 +98,9 @@ def test_expected_results_do_not_use_the_generator():
 
 def test_code_answers_pass_what_they_claim():
     for spec in catalog.POSITIONS.values():
-        code = spec["code"]
+        code = spec.get("code")
+        if not code:
+            continue
         for level, (source, claimed) in code["solutions"].items():
             assert expected.passed_cases(source, code["language"], tuple(code["cases"])) == claimed, level
 
@@ -130,18 +132,77 @@ def test_results_written_only_to_existing_columns(story):
             conn.execute(text("insert into candidate_pipeline_progress (progress_id) values (:p)"), {"p": progress_id})
         written = results_adapter.write(conn, story)
         decided = conn.execute(text("select count(*) from candidate_pipeline_progress where decision='rejected'")).scalar()
-    assert written == {"result_columns": ["decision"], "events": 0}
+    assert written == {"result_columns": ["decision"], "events": 0, "consents": 0}
     assert decided == sum(r["decision"] == "rejected" for r in story.results.values()) > 0
 
 
 def test_cv_layouts(story):
     fitz = pytest.importorskip("fitz")
-    cv = next(c for c in story.cvs if c["story"] == "strong")
+    pages = {}
+    for cv in story.cvs:
+        doc = fitz.open(stream=files.cv_pdf(cv), filetype="pdf")
+        assert 1 <= len(doc) <= 2, cv["path"]
+        pages[cv["story"]] = doc
+    assert "Delta Pay" in pages["strong"][0].get_text()
+    assert pages["weak"][0].get_text().strip() == "" and pages["weak"][0].get_images()
+    assert len({cv["style"] for cv in story.cvs}) >= 5
 
-    def read(layout, language="en"):
-        return fitz.open(stream=files.cv_pdf(cv["parsed"], language, layout), filetype="pdf")[0]
 
-    assert "Delta Pay" in read("single").get_text() and "Delta Pay" in read("two_column").get_text()
-    scanned = read("scanned")
-    assert scanned.get_text().strip() == "" and scanned.get_images()
-    assert any("؀" <= ch <= "ۿ" or "ﭐ" <= ch <= "﻿" for ch in read("single", "ar").get_text())
+def test_arabic_and_mixed_cvs_are_written_in_arabic(story):
+    arabic = lambda text: sum("\u0600" <= c <= "\u06ff" for c in text) / max(1, sum(c.isalpha() for c in text))
+    by_story = {cv["story"]: cv["parsed"] for cv in story.cvs}
+    ar = by_story["no_github"]
+    assert arabic(ar["summary"]) > 0.9
+    assert all(arabic(b) > 0.6 for job in ar["work_history"] for b in job["bullets"])
+    mixed = by_story["mixed_language"]
+    assert arabic(mixed["summary"]) > 0.4 and any(arabic(b) == 0 for j in mixed["work_history"] for b in j["bullets"])
+
+
+def test_six_role_families_with_their_own_skills_and_questions():
+    specs = list(catalog.POSITIONS.values())
+    assert set(catalog.POSITIONS) == {"backend", "frontend", "data", "qa", "devops", "hr"}
+    for part in (lambda s: s["essay"]["text"], lambda s: tuple(s["skills"]), lambda s: s["interview"][0]["text"]):
+        assert len({part(s) for s in specs}) == 6
+
+
+def test_no_line_is_shared_between_two_cvs(story):
+    assert check.closest(story) == (0.0, 0.0)
+    ds = copy.deepcopy(story)
+    ds.cvs[1]["parsed"]["summary"] = ds.cvs[0]["parsed"]["summary"]
+    assert any("same line in two cvs" in p for p in check.run(ds))
+
+
+def test_handles_cannot_be_real_accounts():
+    ds = build(7, "demo")
+    logins = list(ds.github) + [c["login"] for a in ds.github.values() for r in a["repos"]
+                                for c in (x["author"] for x in r["commits"])]
+    assert all(login.endswith("-emdemo") and len(login) <= 39 for login in logins)
+    for cv in ds.cvs:
+        assert cv["parsed"]["linkedin"].endswith("-emdemo")
+        assert not cv["parsed"]["github"] or cv["parsed"]["github"].endswith("-emdemo")
+
+
+def test_demo_has_a_funnel_with_hires():
+    ds = build(7, "demo")
+    assert ds.rows["hires"]
+    status = [a["status"] for a in ds.rows["candidate_applications"]]
+    assert "hired" in status and "applied" in status and "rejected" in status
+    assert len({a["applied_at"].isocalendar()[1] for a in ds.rows["candidate_applications"]}) >= 4
+
+
+def test_recording_needs_consent(story):
+    refused = [w for w in expected.compute(story) if w["recording_upload"] == "refused"]
+    keys = {r["story"] for r in story.records if r["progress_id"] in {w["progress_id"] for w in refused}}
+    assert keys == {"no_consent"}
+    ds = copy.deepcopy(story)
+    ds.consents.pop(0)
+    assert any("without consent" in p for p in check.run(ds))
+
+
+def test_consent_is_written_only_when_the_table_exists(story):
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(text("create table candidate_pipeline_progress (progress_id text)"))
+        assert results_adapter.write(conn, story)["consents"] == 0
+        conn.execute(text("create table consent_records (version text, accepted_at timestamp)"))
+        assert results_adapter.write(conn, story)["consents"] == len(story.consents) > 0
