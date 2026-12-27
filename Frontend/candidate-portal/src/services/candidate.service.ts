@@ -14,6 +14,7 @@ export interface Outcome {
     next_step: string | null;
     // needed to answer an offer
     offer_id?: string;
+    offer_status?: 'sent' | 'accepted' | 'declined' | 'expired' | null;
 }
 
 export const candidateService = {

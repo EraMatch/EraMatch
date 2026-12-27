@@ -99,6 +99,15 @@ async def test_an_offer_carries_its_id_and_expiry(world, api):
         assert again.status_code == 422
 
 
+async def test_a_declined_offer_does_not_ask_again(world, api):
+    person = await world.person(90)
+    offer = await results.create_offer(world.db, world.hr, person.app)
+    await world.db.commit()
+    async with api(candidate=person.profile) as client:
+        answer = (await client.post(f"/candidate/offers/{offer.id}/respond", json={"accept": False})).json()
+    assert (answer["offer_status"], answer["next_step"]) == ("declined", "You declined this offer")
+
+
 async def test_another_organization_gets_404(world, db, api):
     person = await world.person(90)
     other = await World(db).build()
