@@ -34,6 +34,7 @@ import { useExamLockdown } from '../../hooks/useExamLockdown';
 import { useFullscreenGuard } from '../../hooks/useFullscreenGuard';
 import { FullscreenCountdownOverlay } from '../FullscreenCountdownOverlay';
 import { captureVideoFrameBase64 } from '../../utils/proctoringPayload';
+import { postProctoring } from '@/services/ai-service';
 
 interface LiveInterviewRoomProps {
     token: string;
@@ -217,7 +218,6 @@ function RoomUI({ sessionId, timeBudgetMinutes, onComplete, onExit }: { sessionI
     useEffect(() => {
         if (!isConnected) return;
 
-        const AI_SERVICE_URL = (import.meta as any).env?.VITE_AI_SERVICE_URL || 'http://localhost:8001';
 
         const runAnalysis = async () => {
             try {
@@ -227,14 +227,10 @@ function RoomUI({ sessionId, timeBudgetMinutes, onComplete, onExit }: { sessionI
                 const frameB64 = captureVideoFrameBase64(videoEl, 640, 480);
                 if (!frameB64) return;
 
-                const response = await fetch(`${AI_SERVICE_URL}/proctoring/analyze-frame`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
+                const response = await postProctoring('analyze-frame', {
                         session_id: sessionId,
                         frame_b64: frameB64,
-                    }),
-                });
+                    });
 
                 if (response.ok) {
                     const data = await response.json();

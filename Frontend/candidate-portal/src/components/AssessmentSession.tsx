@@ -8,8 +8,8 @@ import { captureVideoFrameBase64, toWaveformPayload, quantizeWaveform, quantizeT
 import { useExamLockdown } from '../hooks/useExamLockdown';
 import { useFullscreenGuard } from '../hooks/useFullscreenGuard';
 import { FullscreenCountdownOverlay } from './FullscreenCountdownOverlay';
+import { openAudioStream, postProctoring } from '@/services/ai-service';
 
-const AI_SERVICE_BASE_URL = (import.meta as any).env?.VITE_AI_SERVICE_URL || 'http://localhost:8001';
 const ENABLE_BIOMETRIC_BETA = ((import.meta as any).env?.VITE_ENABLE_BIOMETRIC_BETA ?? 'true') !== 'false';
 const BIOMETRIC_SAMPLE_INTERVAL_MS = Number((import.meta as any).env?.VITE_BIOMETRIC_SAMPLE_INTERVAL_MS || 2000);
 const BIOMETRIC_ANALYSIS_INTERVAL_MS = Number((import.meta as any).env?.VITE_BIOMETRIC_ANALYSIS_INTERVAL_MS || 20000);
@@ -418,11 +418,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
     payload: Record<string, unknown>,
   ): Promise<ProctoringSignalResult | null> => {
     try {
-      const response = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/${signal}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const response = await postProctoring(signal, payload);
       if (!response.ok) {
         const errorPayload = await response.json().catch(() => null);
         if (response.status === 422 && errorPayload?.detail?.proof) {
@@ -697,9 +693,8 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
       }
     };
 
-    const wsUrl = `${AI_SERVICE_BASE_URL.replace(/^http/, 'ws')}/proctoring/ws/audio-stream/${sessionId}`;
-    const ws = new WebSocket(wsUrl);
-    ws.onmessage = (event) => {
+    let captureStopped = false;
+    const handleAudioMessage = (event: MessageEvent) => {
       try {
         const data = JSON.parse(event.data);
         if (data.status === 'processed') {
@@ -714,7 +709,17 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
         }
       } catch (e) { console.error('WebSocket message parsing failed', e); }
     };
-    audioWsRef.current = ws;
+    openAudioStream(sessionId)
+      .then((ws) => {
+        // The effect may have been cleaned up while the token was loading.
+        if (captureStopped) {
+          ws.close();
+          return;
+        }
+        ws.onmessage = handleAudioMessage;
+        audioWsRef.current = ws;
+      })
+      .catch((err) => console.error('[Proctoring] Audio stream unavailable:', err));
 
     const sampleInterval = window.setInterval(() => {
       sampleAudioSilence();
@@ -835,11 +840,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
       // --- YOLO Object Detection (phone/book/person) ---
       if (frameB64) {
         try {
-          const envResponse = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/environment`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: sessionId, frame_b64: frameB64, screen_frame_b64: screenFrameB64 }),
-          });
+          const envResponse = await postProctoring('environment', { session_id: sessionId, frame_b64: frameB64, screen_frame_b64: screenFrameB64 });
           if (envResponse.ok) {
             const envResult = await envResponse.json();
             if (envResult.risk_score > BIOMETRIC_RISK_THRESHOLD) {
@@ -866,16 +867,12 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
           try {
               const storedFaceEncodingStr = sessionStorage.getItem('reference_face_encoding');
               const storedFaceEncoding = storedFaceEncodingStr ? JSON.parse(storedFaceEncodingStr) : null;
-              const unifiedResponse = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/analyze-frame`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+              const unifiedResponse = await postProctoring('analyze-frame', {
                   session_id: sessionId,
                   frame_b64: hiResFrame,
                   stored_face_encoding: storedFaceEncoding,
                   face_check_interval: 10.0,
-                }),
-              });
+                });
             if (unifiedResponse.ok) {
               const unified = await unifiedResponse.json();
               // Report any violations from the unified analysis
@@ -948,6 +945,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
         void audioContextRef.current.close();
         audioContextRef.current = null;
       }
+      captureStopped = true;
       if (audioWsRef.current) {
         audioWsRef.current.close();
         audioWsRef.current = null;

@@ -8,8 +8,8 @@
  */
 
 import { useEffect, useRef, useCallback } from 'react';
+import { postProctoring } from '@/services/ai-service';
 
-const AI_SERVICE_BASE_URL = (import.meta as any).env?.VITE_AI_SERVICE_URL || 'http://localhost:8001';
 
 interface LockdownOptions {
   /** Proctoring session ID — events are tracked server-side per session */
@@ -53,11 +53,7 @@ export function useExamLockdown({
     lastEventTsRef.current[eventType] = now;
 
     try {
-      const response = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/browser-event`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sessionId, event_type: eventType }),
-      });
+      const response = await postProctoring('browser-event', { session_id: sessionId, event_type: eventType });
 
       if (response.ok) {
         const data = await response.json();
