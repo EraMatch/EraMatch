@@ -27,8 +27,6 @@ import {
 import { Track } from 'livekit-client';
 import { Mic, MicOff, VideoIcon, VideoOff, PhoneOff, Loader2, AlertCircle, Clock } from 'lucide-react';
 import { Button } from '../ui/button';
-import { liveInterviewService } from '../../services/live-interview.service';
-import { API_URL } from '../../services/client';
 import { AIAgentOrb } from './AIAgentOrb';
 import { useExamLockdown } from '../../hooks/useExamLockdown';
 import { useFullscreenGuard } from '../../hooks/useFullscreenGuard';
@@ -137,19 +135,6 @@ function RoomUI({ sessionId, timeBudgetMinutes, onComplete, onExit }: { sessionI
         return () => clearTimeout(timer);
     }, [isConnected, remoteParticipants.length]);
 
-    // Safety-net: fire completeSession on tab close / browser navigation
-    useEffect(() => {
-        const handleBeforeUnload = () => {
-            const payload = JSON.stringify({ transcript: [] });
-            navigator.sendBeacon(
-                `${API_URL}/live-interview-v2/session/${sessionId}/complete`,
-                new Blob([payload], { type: 'application/json' }),
-            );
-        };
-        window.addEventListener('beforeunload', handleBeforeUnload);
-        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-    }, [sessionId]);
-
     // Subscribe to data messages from the agent (transcript updates)
     useEffect(() => {
         const handler = (data: Uint8Array) => {
@@ -185,18 +170,14 @@ function RoomUI({ sessionId, timeBudgetMinutes, onComplete, onExit }: { sessionI
         setCamEnabled(v => !v);
     }, [localParticipant, camEnabled]);
 
-    const handleEndInterview = useCallback(async () => {
-        try {
-            await liveInterviewService.completeSession(sessionId);
-        } catch (e) {
-            console.warn('[SAFETY-NET] completeSession failed:', e);
-        }
+    // Leaving the room makes the interviewer agent save the transcript.
+    const handleEndInterview = useCallback(() => {
         if (document.fullscreenElement) {
             document.exitFullscreen().catch(() => {});
         }
         room.disconnect();
         onExit();
-    }, [room, sessionId, onExit]);
+    }, [room, onExit]);
 
     // Call useExamLockdown hook
     useExamLockdown({
@@ -280,18 +261,13 @@ function RoomUI({ sessionId, timeBudgetMinutes, onComplete, onExit }: { sessionI
         onComplete();
     }, [room, onComplete]);
 
-    const handleTimeoutExit = useCallback(async () => {
-        try {
-            await liveInterviewService.completeSession(sessionId);
-        } catch (e) {
-            console.warn('[SAFETY-NET] completeSession failed:', e);
-        }
+    const handleTimeoutExit = useCallback(() => {
         if (document.fullscreenElement) {
             document.exitFullscreen().catch(() => {});
         }
         room.disconnect();
         onExit();
-    }, [room, sessionId, onExit]);
+    }, [room, onExit]);
 
     // Determine AI status label
     const agentLabel =
