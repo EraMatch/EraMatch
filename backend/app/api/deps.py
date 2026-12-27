@@ -3,7 +3,7 @@ API dependencies for route handlers.
 """
 from typing import Annotated
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.db import get_session
@@ -12,6 +12,7 @@ from app.services import AuthService
 from app.core.exceptions import UnauthorizedException
 from app.models import CandidateProfile
 from app.services import CandidateAuthService
+from app.services import api_tokens
 
 
 async def get_db() -> AsyncSession:
@@ -30,8 +31,11 @@ async def get_token(authorization: str = Header(...)) -> str:
 async def get_current_user(
     session: Annotated[AsyncSession, Depends(get_db)],
     token: Annotated[str, Depends(get_token)],
+    request: Request,
 ) -> User:
     """Get current authenticated user."""
+    if token.startswith(api_tokens.PREFIX):
+        return await api_tokens.authenticate(session, token, request)
     auth_service = AuthService(session)
     return await auth_service.get_current_user(token)
 

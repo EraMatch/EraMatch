@@ -5,13 +5,14 @@ import { Label } from '../../ui/label';
 import { Switch } from '../../ui/switch';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '../../ui/dialog';
 import {
-    Bell, Lock, User, Mic, Brain, Volume2, Cpu, Settings2, CheckCircle2, Zap, Loader2
+    Bell, Lock, User, KeyRound, Mic, Brain, Volume2, Cpu, Settings2, CheckCircle2, Zap, Loader2
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { Logo } from '../../common/Logo';
 import { recruiterService } from '../../../services/recruiter.service';
 import { fetchAPI } from '../../../services/client';
+import { AssistantAccess } from './AssistantAccess';
 
 interface RecruiterSettingsProps {
     userRole?: string;
@@ -65,7 +66,7 @@ const FOLLOW_UP_MODES = [
     { id: 'always', label: 'Always follow up with a deeper question' },
 ];
 
-type TabId = 'profile' | 'notifications' | 'security' | 'ai_pipeline';
+type TabId = 'profile' | 'notifications' | 'security' | 'assistants' | 'ai_pipeline';
 
 export function RecruiterSettings({ userRole }: RecruiterSettingsProps) {
     const isTechnical = !userRole || userRole === 'technical';
@@ -74,10 +75,13 @@ export function RecruiterSettings({ userRole }: RecruiterSettingsProps) {
         { id: 'profile', label: 'Profile', icon: User },
         { id: 'notifications', label: 'Notifications', icon: Bell },
         { id: 'security', label: 'Security', icon: Lock },
+        { id: 'assistants', label: 'Assistant access', icon: KeyRound },
         ...(isTechnical ? [{ id: 'ai_pipeline' as TabId, label: 'AI Pipeline', icon: Cpu }] : []),
     ];
 
-    const [activeTab, setActiveTab] = useState<TabId>('profile');
+    const [activeTab, setActiveTab] = useState<TabId>(
+        new URLSearchParams(window.location.search).get('tab') === 'assistants' ? 'assistants' : 'profile',
+    );
     const [isLoading, setIsLoading] = useState(true);
 
     // Profile state
@@ -408,6 +412,8 @@ export function RecruiterSettings({ userRole }: RecruiterSettingsProps) {
 
                         </Card>
                     )}
+
+                    {activeTab === 'assistants' && <AssistantAccess />}
 
                     {/* AI Pipeline (Technical HR only) */}
                     {activeTab === 'ai_pipeline' && isTechnical && (
