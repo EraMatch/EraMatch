@@ -46,7 +46,7 @@ class NotificationService:
         message_body: str,
         template_type: str = "assignment_notification"
     ):
-        """Log an email sending action via DB and print to console."""
+        """only logged, these emails are not sent yet"""
         try:
             # Log to DB
             email_log = EmailLog(
@@ -54,19 +54,11 @@ class NotificationService:
                 recipient_email=recipient_email,
                 subject=subject,
                 template_type=template_type,
-                status="sent",
-                sent_at=datetime.utcnow()
+                status="not_configured",
             )
             self.session.add(email_log)
             await self.session.commit()
 
-            # Simulate sending (print to console)
-            logger.info("\n" + "="*50)
-            logger.info(f"EMAIL SENT TO: {recipient_email}")
-            logger.info(f"SUBJECT: {subject}")
-            logger.info(f"BODY: {message_body}")
-            logger.info("="*50 + "\n")
-            
             return True
         except Exception as e:
             logger.error(f"Error logging email: {e}")
