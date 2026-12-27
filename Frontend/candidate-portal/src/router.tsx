@@ -109,11 +109,10 @@ export const router = createBrowserRouter([
         element: <OutcomesPage />,
         errorElement: <ErrorPage />,
     },
-    {
-        path: "/testing",
-        element: <CandidateDashboardWrapper />,
-        errorElement: <ErrorPage />,
-    },
+    // shortcuts into every stage, for development only
+    ...(import.meta.env.DEV
+        ? [{ path: "/testing", element: <CandidateDashboardWrapper />, errorElement: <ErrorPage /> }]
+        : []),
     {
         path: "/assessment/technical",
         element: <ConsentGate><TechnicalAssessmentWrapper /></ConsentGate>,
