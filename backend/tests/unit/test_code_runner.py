@@ -58,10 +58,10 @@ ADD = "def add(a, b):\n    print('debug')\n    return a + b\n"
 
 def test_function_results_are_compared_outside_the_sandbox():
     backend = LocalBackend()
-    result = grade_code("python", ADD, cases(("2\n3", "5"), ("[10, 32]", "42"), ("1\n1", "3")), backend=backend)
+    result = grade_code("python", ADD, cases(("2\n3", "5"), ("[1200000, 34567]", "1234567"), ("1\n1", "3")), backend=backend)
     assert [c.passed for c in result.cases] == [True, True, False]
     assert result.score_ratio == pytest.approx(2 / 3)
-    assert all("42" not in text for text in backend.programs + backend.inputs)
+    assert all("1234567" not in text for text in backend.programs + backend.inputs)
 
 
 def test_hidden_tests_decide_the_score():
