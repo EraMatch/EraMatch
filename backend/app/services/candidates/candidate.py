@@ -10,6 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel import select
 from sqlalchemy import text
 
+from app.core.media import sign_media
 from app.models import CandidateProfile, CandidateApplication, User, Position, CVAnalysis, GitHubAnalysis, QAGProcessingJob
 from app.schemas import CandidateCreate, CandidateUpdate, ApplicationCreate, CandidateResponse, CandidateUploadResponse
 from app.core.security import hash_password
@@ -124,7 +125,10 @@ class CandidateService:
         from sqlalchemy import func
 
         # 1. Fetch base profile
-        query = select(CandidateProfile).where(CandidateProfile.id == candidate_id)
+        query = select(CandidateProfile).where(
+            CandidateProfile.id == candidate_id,
+            CandidateProfile.organization_id == self.organization_id,
+        )
         result = await self.session.execute(query)
         profile = result.scalar_one_or_none()
         if not profile:
@@ -614,7 +618,7 @@ class CandidateService:
         response.groupAssigned = bool(app_row and app_row[0].group_id)
         response.groupId = app.group_id if app_row else None
         response.applicationId = app.id if app_row else None
-        response.resumeUrl = app.resume_url if app_row else None
+        response.resumeUrl = sign_media(app.resume_url) if app_row else None
 
         if app_row and app.group_id:
             group_res = await self.session.execute(
@@ -873,7 +877,7 @@ class CandidateService:
                         "id": str(resp.response_id),
                         "order": resp.question_order,
                         "question": resp.question_text,
-                        "videoUrl": resp.video_url,
+                        "videoUrl": sign_media(resp.video_url),
                         "transcript": resp.transcript,
                         "score": score_out_of_10,
                         "feedback": feedback_text,
@@ -895,7 +899,7 @@ class CandidateService:
                     }
             
             # Set resume URL
-            response.resumeUrl = app.resume_url
+            response.resumeUrl = sign_media(app.resume_url)
             
         response.pipelineStatus = pipeline_status
         response.assessmentData = assessment_data
@@ -1247,10 +1251,10 @@ class CandidateService:
             "group_name": candidate["group_name"],
             "position_title": candidate["position_title"],
             "current_module": current_module,
-            "recording_url": recording["recording_url"] if recording else None,
-            "webcam_recording_url": recording["webcam_recording_url"] if recording else None,
-            "screen_recording_compressed_url": recording["screen_recording_compressed_url"] if recording else None,
-            "webcam_recording_compressed_url": recording["webcam_recording_compressed_url"] if recording else None,
+            "recording_url": sign_media(recording["recording_url"]) if recording else None,
+            "webcam_recording_url": sign_media(recording["webcam_recording_url"]) if recording else None,
+            "screen_recording_compressed_url": sign_media(recording["screen_recording_compressed_url"]) if recording else None,
+            "webcam_recording_compressed_url": sign_media(recording["webcam_recording_compressed_url"]) if recording else None,
             "duration": max(60, max_ts + 30 if max_ts > 0 else 0),
             "suspicious_timestamps": sorted(suspicious_timestamp_buckets),
             "flags": mapped_flags,

@@ -15,14 +15,14 @@ _bearer = HTTPBearer()
 
 def create_token(username: str) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    return jwt.encode({"sub": username, "exp": expire}, settings.SECRET_KEY, algorithm="HS256")
+    return jwt.encode({"sub": username, "exp": expire, "type": "master"}, settings.SECRET_KEY, algorithm="HS256")
 
 
 def decode_token(token: str) -> str:
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
         username: str = payload.get("sub")
-        if not username:
+        if not username or payload.get("type") != "master":
             raise ValueError("missing sub")
         return username
     except JWTError as e:

@@ -560,6 +560,7 @@ def _resolve_current_user_ids(current_user: RecruiterUser) -> tuple[UUID, UUID]:
 
 @router.post("/import/preflight", response_model=ImportPreflightResponse)
 async def preflight_question_import(
+    current_user: RecruiterUser,
     file: UploadFile = File(...),
     chunk_page_size: int = Form(MAX_PDF_PAGES),
 ):
@@ -614,6 +615,7 @@ async def preflight_question_import(
 
 @router.post("/import/spreadsheet/preflight", response_model=SpreadsheetMappingPreflightResponse)
 async def preflight_spreadsheet_mapping(
+    current_user: RecruiterUser,
     file: UploadFile = File(...),
     sheet_name: str = Form(""),
 ):

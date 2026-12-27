@@ -44,6 +44,7 @@ interface Question {
   starterCode?: string;
   language?: string;
   testCases?: { input: string; expected_output: string; expected?: string; is_hidden?: boolean }[];
+  hiddenTestCount?: number;
   points: number;
   section_title?: string;
   functionName?: string;
@@ -254,6 +255,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
             starterCode: q.question_config?.starter_code,
             language: lang,
             testCases: q.question_config?.test_cases,
+            hiddenTestCount: (q.question_config?.hidden_test_count || 0) as number,
             points: q.points || 10,
             section_title: q.section_title,
             functionName: q.question_config?.function_name as string | undefined,
@@ -1869,7 +1871,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
                             {(testResults[currentQuestion.id] as any[]).filter((r: any) => r.passed).length} / {(testResults[currentQuestion.id] as any[]).length} Visible Passed
                           </span>
                           {(() => {
-                            const hiddenCount = (currentQuestion.testCases || []).filter(tc => tc.is_hidden).length;
+                            const hiddenCount = currentQuestion.hiddenTestCount || 0;
                             return hiddenCount > 0 ? (
                               <span className="text-xs text-purple-600">🔒 {hiddenCount} hidden · revealed on submit</span>
                             ) : null;

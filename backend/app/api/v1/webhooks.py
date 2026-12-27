@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Request, HTTPException, Depends, Header
 from pydantic import BaseModel
+import hmac
 import logging
 
 from app.api.deps import get_db
@@ -20,20 +21,9 @@ class WebhookCVParsePayload(BaseModel):
     source: str = "upload"
 
 async def verify_webhook_secret(x_webhook_secret: str = Header(None)):
-    backend_secret = settings.WEBHOOK_SECRET or ""
-    incoming_secret = x_webhook_secret or ""
-
-    # If no secret is configured on the backend, allow through (dev/insecure mode)
-    if not backend_secret:
-        allow_insecure = getattr(settings, "ALLOW_INSECURE_WEBHOOKS", False)
-        env = getattr(settings, "ENV", "").lower()
-        debug = getattr(settings, "DEBUG", False)
-        if allow_insecure or env == "development" or debug:
-            return True
-        raise HTTPException(status_code=401, detail="Webhook secret not configured")
-
-    if incoming_secret != backend_secret:
-        logger.warning(f"Webhook secret mismatch: got={repr(incoming_secret)} expected={repr(backend_secret)}")
+    secret = settings.WEBHOOK_SECRET
+    if not secret or not hmac.compare_digest((x_webhook_secret or "").encode(), secret.encode()):
+        logger.warning("Webhook refused: missing or wrong secret")
         raise HTTPException(status_code=401, detail="Invalid webhook secret")
     return True
 

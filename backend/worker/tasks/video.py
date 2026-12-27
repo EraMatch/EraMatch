@@ -105,12 +105,12 @@ def process_video_logic(
     """
     import sys
     print(f"[VIDEO_WORKER] Starting processing for response_id={response_id}", file=sys.stderr)
-    print(f"[VIDEO_WORKER] video_url={video_url}", file=sys.stderr)
+    print(f"[VIDEO_WORKER] video_url={video_url.split('?')[0]}", file=sys.stderr)
     print(f"[VIDEO_WORKER] question_text={question_text[:50]}...", file=sys.stderr)
     
     log_debug("task_started", {
         "response_id": response_id,
-        "video_url": video_url,
+        "video_url": video_url.split("?")[0],
         "question_text": question_text[:100] if question_text else None,
         "has_rubric": rubric is not None,
     })
@@ -321,7 +321,7 @@ def process_video_logic(
             "answer": {
                 "transcript": transcript,
                 "confidence": confidence,
-                "video_url": video_url,
+                "video_url": video_url.split("?")[0],
             },
             "evaluation": {
                 "score": score,

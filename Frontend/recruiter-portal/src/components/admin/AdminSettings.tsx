@@ -5,6 +5,7 @@ import { Label } from '../ui/label';
 import { Switch } from '../ui/switch';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '../ui/dialog';
 import { Bell, Mail, Lock, User, Globe, Loader2, Check, CreditCard, Calendar, Users, Zap, ArrowRight } from 'lucide-react';
+import { TechnicalAdminGrants } from './TechnicalAdminGrants';
 import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { authService } from '../../services/auth.service';
@@ -618,6 +619,8 @@ export function AdminSettings({ onSignOut }: AdminSettingsProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <TechnicalAdminGrants />
     </div>
   );
 }

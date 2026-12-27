@@ -45,6 +45,7 @@ export function ReviewRequests() {
     const handleEdit = (request: any) => {
         setEditingPosition({
             ...request.position_data,
+            isProposal: true,
             id: request.entity_id,
             position_id: request.entity_id
         });

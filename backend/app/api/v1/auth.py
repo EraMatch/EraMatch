@@ -1,7 +1,7 @@
 """
 Authentication endpoints.
 """
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.api.deps import DbSession, CurrentUser
@@ -23,28 +23,28 @@ async def login(data: LoginRequest, session: DbSession):
 
 
 @router.post("/admin/login", response_model=AdminLoginResponse)
-async def admin_login(data: LoginRequest, session: DbSession):
+async def admin_login(data: LoginRequest, session: DbSession, request: Request):
     """
     Login for organization admins.
     
     Returns token and user info (name, role, orgID).
     """
     service = AuthService(session)
-    return await service.admin_login(data.email, data.password)
+    return await service.admin_login(data.email, data.password, request.client.host)
 
 
 '''-------------- Organization User Login -----------------------'''
 
 
 @router.post("/organization-user/login", response_model=AdminLoginResponse)
-async def organization_user_login(data: LoginRequest, session: DbSession):
+async def organization_user_login(data: LoginRequest, session: DbSession, request: Request):
     """
     Login for organization users (HR/Technical recruiters).
     
     Returns token and user info (name, role, orgID).
     """
     service = AuthService(session)
-    return await service.organization_user_login(data.email, data.password)
+    return await service.organization_user_login(data.email, data.password, request.client.host)
 
 
 @router.post("/organization-user/forgot-password")

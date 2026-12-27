@@ -26,7 +26,7 @@ export default function UsersPage() {
     e.preventDefault();
     setFormError('');
     if (form.password !== form.confirm) { setFormError('Passwords do not match'); return; }
-    if (form.password.length < 4) { setFormError('Password must be at least 4 characters'); return; }
+    if (form.password.length < 12) { setFormError('Password must be at least 12 characters'); return; }
     setSaving(true);
     try {
       const user = await usersApi.create(form.username, form.password);

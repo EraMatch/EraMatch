@@ -1391,7 +1391,6 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
                 </div>
                 <p className="text-sm text-blue-600">
                   Our AI is now analyzing your video responses. This typically takes a few minutes.
-                  You can check your results on the monitoring page.
                 </p>
               </div>
 

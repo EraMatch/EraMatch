@@ -165,7 +165,24 @@ export function AdminPositionModal({ isOpen, onClose, onSuccess, projectId, posi
 
 
 
+    // lists pass only part of a position, so load the current values before editing
+    const [current, setCurrent] = useState<any>(null);
     useEffect(() => {
+        setCurrent(null);
+        if (!isOpen || !position) return;
+        if (position.isProposal) {
+            setCurrent(position);
+            return;
+        }
+        let stale = false;
+        api.recruiter.getPosition(String(position.id || position.position_id))
+            .then((full) => { if (!stale) setCurrent(full); })
+            .catch((error) => toast.error(getErrorMessage(error, 'Failed to load position')));
+        return () => { stale = true; };
+    }, [position?.id, isOpen]);
+
+    useEffect(() => {
+        const position = current;
         if (position) {
             setJobTitle(position.jobTitle || position.job_title || '');
             setJobDescription(position.jobDescription || position.job_description || '');
@@ -197,7 +214,7 @@ export function AdminPositionModal({ isOpen, onClose, onSuccess, projectId, posi
             setAssignedTechId('');
             setAssignedHRId('');
         }
-    }, [position, isOpen]);
+    }, [current, isOpen]);
 
     // ... (handlers remain same) ...
     const handleAddSkill = () => {
@@ -241,14 +258,18 @@ export function AdminPositionModal({ isOpen, onClose, onSuccess, projectId, posi
                 benefits: benefits,
                 assigned_tech_id: assignedTechId || undefined,
                 assigned_hr_id: assignedHRId || undefined,
-                status: 'Open'
+                // editing must not reopen a closed position
+                status: position ? undefined : 'Open'
             };
 
             console.log('DEBUG: submitting position payload:', payload);
 
             if (position) {
+                if (!current) throw new Error('The position is still loading');
                 await api.recruiter.updatePosition(position.id || position.position_id, payload);
-                toast.success('Position updated successfully');
+                toast.success(userRole === 'hr'
+                    ? 'Changes saved. An approved position stays as it is until they pass review.'
+                    : 'Position updated successfully');
             } else {
                 await api.recruiter.createPosition(payload);
                 if (userRole === 'hr') {

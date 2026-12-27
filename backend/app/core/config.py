@@ -18,7 +18,7 @@ class Settings(BaseSettings):
 
     PROJECT_NAME: str = "EraMatch"
     API_V1_STR: str = "/api/v1"
-    DEBUG: bool = True
+    DEBUG: bool = False  # turns on developer routes, development only
     BACKEND_CORS_ORIGINS: list[str] = [
         "http://localhost:5173",
         "http://localhost:5174",
@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     SUPABASE_SERVICE_KEY: str = ""
 
     # Security
-    SECRET_KEY: str = "change-me-in-production"
+    SECRET_KEY: str = ""  # required, 32+ characters
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     ALGORITHM: str = "HS256"
@@ -80,7 +80,7 @@ class Settings(BaseSettings):
     AI_SERVICE_URL: str = "http://127.0.0.1:8001"
     AI_SERVICE_KEY: str = ""  # Required, same value as in ai-service/.env
     BACKEND_URL: str = "http://127.0.0.1:8000"
-    WEBHOOK_SECRET: str = "shared-secret-change-me"
+    WEBHOOK_SECRET: str = ""  # required, same value as in ai-service/.env
     GITHUB_TOKEN: str = ""
 
     # Google Drive Integration
@@ -152,6 +152,22 @@ class Settings(BaseSettings):
     GOOGLE_APPLICATION_CREDENTIALS: str = ""  # Path to service account JSON for STT/TTS
     ELEVEN_API_KEY: str = ""  # ElevenLabs TTS
     OPENAI_API_KEY: str = ""  # OpenAI (if used as provider)
+
+
+# values that have been published in this repository
+_PLACEHOLDERS = {"change-me-in-production", "shared-secret-change-me"}
+_REQUIRED_SECRETS = {"SECRET_KEY": 32, "WEBHOOK_SECRET": 16}
+
+
+def check_required_settings(values: Settings) -> None:
+    """Refuse to start with a missing, short or published secret."""
+    problems = [] if values.DATABASE_URL else ["DATABASE_URL is not set"]
+    for name, length in _REQUIRED_SECRETS.items():
+        value = getattr(values, name)
+        if len(value) < length or value in _PLACEHOLDERS:
+            problems.append(f"{name} must be set to a random value of {length}+ characters")
+    if problems:
+        raise RuntimeError("Invalid settings: " + "; ".join(problems))
 
 
 @lru_cache

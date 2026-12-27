@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from config import check_required_settings, settings
 from database import init_sqlite
 from routers.auth import router as auth_router
 from routers.organizations import router as orgs_router
@@ -11,6 +12,7 @@ from routers.users import router as users_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    check_required_settings(settings)
     init_sqlite()
     yield
 

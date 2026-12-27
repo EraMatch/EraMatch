@@ -3,8 +3,8 @@ from collections.abc import Generator
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from config import settings
-from hashing import hash_password
+from config import MIN_PASSWORD_LENGTH, settings
+from hashing import hash_password, verify_password
 from models import Base
 
 # ── SQLite (master portal users) ────────────────────────────────────────────
@@ -27,9 +27,21 @@ def init_sqlite() -> None:
     Base.metadata.create_all(bind=sqlite_engine)
     from models import MasterUser
     with SyncSessionLocal() as s:
-        if not s.query(MasterUser).filter_by(username="admin").first():
-            s.add(MasterUser(username="admin", password_hash=hash_password("1234")))
-            s.commit()
+        seed_admin(s, MasterUser, settings.MASTER_ADMIN_PASSWORD)
+
+
+def seed_admin(session: Session, user_model, password: str) -> None:
+    """Create the first admin, or replace the old published password."""
+    admin = session.query(user_model).filter_by(username="admin").first()
+    if admin and not verify_password("1234", admin.password_hash):
+        return
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise RuntimeError(f"MASTER_ADMIN_PASSWORD must be set, {MIN_PASSWORD_LENGTH}+ characters")
+    if admin:
+        admin.password_hash = hash_password(password)
+    else:
+        session.add(user_model(username="admin", password_hash=hash_password(password)))
+    session.commit()
 
 
 # ── Supabase (organizations) — sync psycopg2 ────────────────────────────────
