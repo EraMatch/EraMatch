@@ -5,7 +5,7 @@ import asyncio
 from worker.celery_app import celery_app
 from config import settings
 from routers.cv_parsing import _load_prompt, _extract_json, _normalize_parsed, CV_PARSING_MODEL, _mock_parse_response
-from services.llm_client import chat_completion
+from services.llm_client import chat_completion, organization_var
 
 logger = logging.getLogger(__name__)
 
@@ -13,6 +13,7 @@ async def async_parse_cv_and_webhook(cv_text: str, tenant_id: str, job_id: str, 
     """
     Perform the CV parsing asynchronously and call the backend webhook upon success or failure.
     """
+    organization_var.set(tenant_id)  # celery has no request header
     webhook_payload = {
         "tenant_id": tenant_id,
         "job_id": job_id,

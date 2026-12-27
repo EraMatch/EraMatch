@@ -67,9 +67,7 @@ def extract_text_from_pdf(file_path: str, organization_id: str | None = None) ->
     if pages and all(_has_text(page) for page in pages):
         return "\n".join(pages).strip()
 
-    headers = ai_service_headers()
-    if organization_id:
-        headers["X-Organization-Id"] = str(organization_id)
+    headers = ai_service_headers(organization_id)
     with open(file_path, "rb") as handle:
         response = requests.post(
             f"{AI_SERVICE_URL}/cv-parsing/extract-text",
@@ -203,7 +201,7 @@ def extract_and_parse_cv(
         # Call ai-service async endpoint
         resp = requests.post(
             f"{AI_SERVICE_URL}/cv-parsing/parse-async",
-            headers=ai_service_headers(),
+            headers=ai_service_headers(organization_id),
             json={
                 "cv_text": text,
                 "tenant_id": organization_id,

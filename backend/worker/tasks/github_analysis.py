@@ -283,7 +283,7 @@ def run_github_analysis(
         log_debug("github_analysis_request_started", {"job_id": job_id, "candidate_id": candidate_id, "github_url": github_url})
         resp = requests.post(
             f"{AI_SERVICE_URL}/github-analysis/analyze",
-            headers=ai_service_headers(),
+            headers=ai_service_headers(org_id),
             json={
                 "github_url": github_url,
                 "jd_text": jd_text,

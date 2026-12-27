@@ -25,14 +25,16 @@ class AIUnavailable(Exception):
     """the ai service or every model behind it did not answer."""
 
 
+class AISameGrader(Exception):
+    """both graders resolve to one model, so there is no second opinion."""
+
+
 class AIInvalidOutput(Exception):
     """a model answered but not in the asked shape."""
 
 
 def _request(task, messages, schema, organization_id, temperature, prompt_version) -> dict:
-    headers = ai_service_headers()
-    if organization_id:
-        headers["X-Organization-Id"] = str(organization_id)
+    headers = ai_service_headers(organization_id)
     body = {
         "task": task,
         "messages": messages,
@@ -46,6 +48,8 @@ def _request(task, messages, schema, organization_id, temperature, prompt_versio
 
 
 def _read(response: httpx.Response) -> dict:
+    if response.status_code == 409:
+        raise AISameGrader(response.text[:200])
     if response.status_code == 502:
         raise AIInvalidOutput(response.text[:200])
     if response.status_code != 200:

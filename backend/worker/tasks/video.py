@@ -154,14 +154,12 @@ def process_video_logic(
         log_debug("transcription_started", {"response_id": response_id})
         
         # the organization picks the speech engine
-        headers = ai_service_headers()
         conn = _get_db_conn()
         try:
             organization_id = interview_grading.organization_of(conn.cursor(), response_id)
         finally:
             conn.close()
-        if organization_id:
-            headers["X-Organization-Id"] = organization_id
+        headers = ai_service_headers(organization_id)
 
         with httpx.Client(timeout=300.0) as client:
             transcribe_response = client.post(
@@ -212,7 +210,7 @@ def process_video_logic(
             with httpx.Client(timeout=180.0) as client:
                 behavioral_response = client.post(
                     f"{AI_SERVICE_URL}/behavioral/analyze",
-                    headers=ai_service_headers(),
+                    headers=ai_service_headers(organization_id),
                     json={"video_url": video_url},
                 )
                 if behavioral_response.status_code == 200:

@@ -139,6 +139,9 @@ class PreScoreService:
     CRITIC_PASS_THRESHOLD = 0.7
     CRITIC_FLAG_THRESHOLD = 0.4
 
+    def __init__(self, organization_id=None):
+        self.organization_id = organization_id  # whose ai settings the model calls use
+
     def _parse_first_json_object(self, text: str | None) -> dict[str, Any]:
         if not isinstance(text, str) or not text.strip():
             return {}
@@ -178,7 +181,7 @@ class PreScoreService:
                 payload["model"] = model
 
             async with httpx.AsyncClient(timeout=float(settings.PRESCORE_AI_SERVICE_TIMEOUT_SECONDS)) as client:
-                response = await client.post(url, json=payload, headers=ai_service_headers())
+                response = await client.post(url, json=payload, headers=ai_service_headers(self.organization_id))
                 response.raise_for_status()
                 data = response.json() if response.content else {}
 

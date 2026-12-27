@@ -391,7 +391,7 @@ async def generate_position_keywords(
 
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(ai_url, json=payload, headers=ai_service_headers())
+            resp = await client.post(ai_url, json=payload, headers=ai_service_headers(current_user.organization_id))
             resp.raise_for_status()
             kw_response = resp.json()
     except Exception as exc:

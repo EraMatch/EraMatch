@@ -1026,7 +1026,7 @@ async def refine_import_question(
 
     try:
         async with httpx.AsyncClient(timeout=90.0) as client:
-            resp = await client.post(f"{settings.AI_SERVICE_URL}/question-import/refine-question", json=ai_payload, headers=ai_service_headers())
+            resp = await client.post(f"{settings.AI_SERVICE_URL}/question-import/refine-question", json=ai_payload, headers=ai_service_headers(job.organization_id))
         if resp.status_code >= 400:
             try:
                 detail = resp.json().get("detail")

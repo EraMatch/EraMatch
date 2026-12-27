@@ -17,7 +17,7 @@ def test_transcription_failure_is_marked_failed(monkeypatch, reply):
     monkeypatch.setattr(video, "_set_processing_status", lambda *args: statuses.append(args))
     monkeypatch.setattr(video, "_mark_failed", lambda response_id, reason: failed.append(reason))
     monkeypatch.setattr(video, "log_debug", lambda *args: None)
-    monkeypatch.setattr(video, "ai_service_headers", lambda: {})
+    monkeypatch.setattr(video, "ai_service_headers", lambda *a: {})
     monkeypatch.setattr(video, "_get_db_conn", lambda: type("C", (), {"cursor": lambda s: None, "close": lambda s: None})())
     monkeypatch.setattr(video.interview_grading, "organization_of", lambda cursor, response_id: None)
     monkeypatch.setattr(video.interview_grading, "grade_transcript", lambda *args: pytest.fail("graded"))

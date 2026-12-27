@@ -1005,7 +1005,7 @@ class CandidateService:
             parsed_data["contact_info"]["email"] = candidate.email
             parsed_data.setdefault("summary", f"Candidate profile for {candidate.full_name}")
 
-            scorer = PreScoreService()
+            scorer = PreScoreService(self.organization_id)
             jd_critic_result = position.jd_hdeval_qag if isinstance(position.jd_hdeval_qag, dict) else None
             if not jd_critic_result:
                 jd_critic_result = await scorer.run_position_jd_critic(

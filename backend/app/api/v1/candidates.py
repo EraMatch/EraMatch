@@ -594,7 +594,7 @@ async def search_candidates(
                 async with _httpx.AsyncClient(timeout=30) as client:
                     resp = await client.post(
                         f"{_settings.AI_SERVICE_URL.rstrip('/')}/llm/embed",
-                        headers=ai_service_headers(),
+                        headers=ai_service_headers(current_user.organization_id),
                         json={"input": [body.query]},
                     )
                     resp.raise_for_status()
@@ -712,7 +712,7 @@ async def backfill_embeddings(
             async with _httpx.AsyncClient(timeout=30) as client:
                 resp = await client.post(
                     f"{_settings.AI_SERVICE_URL.rstrip('/')}/llm/embed",
-                    headers=ai_service_headers(),
+                    headers=ai_service_headers(current_user.organization_id),
                     json={"input": [profile_text]},
                 )
                 resp.raise_for_status()
@@ -776,7 +776,7 @@ class RankByJobRequest(BaseModel):
     candidates: list[RankCandidate] = Field(max_length=MAX_RANK_CANDIDATES)
 
 
-async def _forward_ranking(path: str, body: BaseModel) -> dict:
+async def _forward_ranking(path: str, body: BaseModel, organization_id) -> dict:
     import httpx
     from app.core.config import settings
 
@@ -784,7 +784,7 @@ async def _forward_ranking(path: str, body: BaseModel) -> dict:
         async with httpx.AsyncClient(timeout=120) as client:
             resp = await client.post(
                 f"{settings.AI_SERVICE_URL.rstrip('/')}{path}",
-                headers=ai_service_headers(),
+                headers=ai_service_headers(organization_id),
                 json=body.model_dump(),
             )
             resp.raise_for_status()
@@ -796,10 +796,10 @@ async def _forward_ranking(path: str, body: BaseModel) -> dict:
 @router.post("/rank/query")
 async def rank_by_query(body: RankByQueryRequest, current_user: RecruiterUser):
     """Rank candidates against a recruiter's free-text query."""
-    return await _forward_ranking("/llm/smart-rank", body)
+    return await _forward_ranking("/llm/smart-rank", body, current_user.organization_id)
 
 
 @router.post("/rank/job")
 async def rank_by_job(body: RankByJobRequest, current_user: RecruiterUser):
     """Rank candidates against a job description."""
-    return await _forward_ranking("/llm/jd-rank", body)
+    return await _forward_ranking("/llm/jd-rank", body, current_user.organization_id)

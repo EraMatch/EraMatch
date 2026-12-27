@@ -1245,7 +1245,7 @@ class RecruiterService:
             async with _httpx.AsyncClient(timeout=20) as client:
                 resp = await client.post(
                     f"{settings.AI_SERVICE_URL.rstrip('/')}/llm/embed",
-                    headers=ai_service_headers(),
+                    headers=ai_service_headers(position.organization_id),
                     json={"input": [jd_text]},
                 )
                 resp.raise_for_status()
@@ -2490,7 +2490,7 @@ class RecruiterService:
             source_provider="ai-service:ollama",
         )
 
-        scorer = PreScoreService()
+        scorer = PreScoreService(position.organization_id)
         updates = 0
 
         try:

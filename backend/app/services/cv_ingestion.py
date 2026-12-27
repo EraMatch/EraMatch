@@ -316,7 +316,7 @@ class CVIngestionService:
                         except (TypeError, ValueError):
                             candidate_experience_years = 0.0
 
-                        scorer = PreScoreService()
+                        scorer = PreScoreService(position.organization_id)
                         parsed_data["prescore_v2"] = await scorer.score_candidate_prescore(
                             job_title=position.job_title,
                             job_description=position.job_description,

@@ -54,7 +54,7 @@ def test_scanned_page_is_read_by_the_ai_service(tmp_path, monkeypatch):
             return {"text": "read by ocr"}
 
     monkeypatch.setattr(task.requests, "post", lambda url, **kw: sent.append((url, kw["headers"])) or Reply())
-    monkeypatch.setattr(task, "ai_service_headers", lambda: {})
+    monkeypatch.setattr(task, "ai_service_headers", lambda org: {"X-Organization-Id": org})
     assert task.extract_text_from_pdf(pdf(tmp_path / "cv.pdf", []), "org") == "read by ocr"
     assert sent[0][0].endswith("/cv-parsing/extract-text")
     assert sent[0][1]["X-Organization-Id"] == "org"

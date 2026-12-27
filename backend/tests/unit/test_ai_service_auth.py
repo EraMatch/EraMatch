@@ -1,5 +1,7 @@
 """Backend side of the AI service credentials."""
 import httpx
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 from jose import jwt
@@ -31,6 +33,7 @@ def client():
 
 def test_headers_carry_the_key():
     assert ai_service.ai_service_headers() == {"X-Service-Key": KEY}
+    assert ai_service.ai_service_headers("org-1")["X-Organization-Id"] == "org-1"
 
 
 @pytest.mark.parametrize("key", ["", "too-short"])
@@ -89,8 +92,9 @@ def test_ranking_is_forwarded_with_the_key(client, monkeypatch, path, upstream, 
         return httpx.Response(200, json={"ranked_ids": ["1"]}, request=httpx.Request("POST", target))
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
-    app.dependency_overrides[deps.require_recruiter] = lambda: object()
+    user = SimpleNamespace(organization_id="org-1")
+    app.dependency_overrides[deps.require_recruiter] = lambda: user
     assert client.post(url, json=body).json() == {"ranked_ids": ["1"]}
     assert seen["url"].endswith(upstream)
-    assert seen["headers"] == {"X-Service-Key": KEY}
+    assert seen["headers"] == {"X-Service-Key": KEY, "X-Organization-Id": "org-1"}
     assert seen["json"]["candidates"][0]["id"] == "1"
