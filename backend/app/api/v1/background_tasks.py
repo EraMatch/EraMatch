@@ -321,6 +321,7 @@ async def get_background_tasks(
                 "total_approved": None,
                 "candidates_processed": processed,
                 "candidates_skipped": skipped,
+                "error_message": job.error_message,
                 # Scoring progress fields — used by the position page banner
                 "position_id": pos_id,
                 "total_candidate_count": scoring.get("total_candidate_count"),

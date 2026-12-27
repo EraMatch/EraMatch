@@ -4,20 +4,23 @@ CV Parsing Router — AI Service
 Extracts structured data from CV/resume text using LLM.
 
 Endpoint:
-  POST /cv-parsing/parse  — Parse raw CV text into structured JSON
+  POST /cv-parsing/parse         — Parse raw CV text into structured JSON
+  POST /cv-parsing/extract-text  — Text of a PDF, with ocr for scanned pages
 """
 import json
 import logging
 import re
 import asyncio
+import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from config import settings
-from services.llm_client import chat_completion
+from services.llm_client import chat_completion, get_ai_settings, organization_var
+from services.ocr import OcrUnavailable, UnreadableFile, extract_text
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -278,6 +281,22 @@ def _mock_parse_response(cv_text: str) -> CVParseResponse:
             )
         ],
     )
+
+
+@router.post("/extract-text")
+async def extract_cv_text(file: UploadFile = File(...)):
+    """422 when the file cannot be read, 503 when ocr cannot run."""
+    ai_settings = await get_ai_settings(organization_var.get())
+    engine = (ai_settings.get("ocr") or {}).get("engine") or settings.OCR_ENGINE
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as copy:
+        copy.write(await file.read())
+        copy.flush()
+        try:
+            return await asyncio.to_thread(extract_text, copy.name, engine)
+        except UnreadableFile as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        except OcrUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
 
 
 # ─── Endpoint ────────────────────────────────────────────────────────────────

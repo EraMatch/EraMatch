@@ -547,6 +547,32 @@ class CVIngestionService:
             logger.exception("Failed to recover missed schedules")
 
 
+def with_failures(log: list, failures: list) -> list:
+    """a failed file replaces its earlier "staged" entry."""
+    merged = list(log or [])
+    for failure in failures:
+        if failure in merged:
+            continue
+        for i, entry in enumerate(merged):
+            if entry.get("file") == failure["file"] and entry.get("status") != "failed":
+                merged[i] = failure
+                break
+        else:
+            merged.append(failure)
+    return merged
+
+
+def apply_failures(job: CVIngestionJob) -> None:
+    """put unreadable files where the import result shows them."""
+    log = job.processing_log or []
+    failed = [e for e in log if e.get("status") == "failed"]
+    if not failed:
+        return
+    job.error_message = "; ".join(f"{e['file']}: {e['reason']}" for e in failed)
+    if not any(e.get("status") in ("staged", "processed") for e in log):
+        job.status = "failed"
+
+
 class CVIngestionWorkerService:
     """Synchronous version of CVIngestionService for use in Celery workers."""
     
@@ -555,9 +581,14 @@ class CVIngestionWorkerService:
 
     def update_job_status(self, job_id: UUID, status: str, **extra_fields):
         """Update a CVIngestionJob row (Synchronous)."""
-        job = self.session.get(CVIngestionJob, job_id)
+        # locked: cv workers add failures to the same row
+        job = self.session.get(CVIngestionJob, job_id, with_for_update=True, populate_existing=True)
         if not job:
             return
+
+        if "processing_log" in extra_fields:
+            failed = [e for e in job.processing_log or [] if e.get("status") == "failed"]
+            extra_fields["processing_log"] = with_failures(extra_fields["processing_log"], failed)
 
         job.status = status
         if status in ["completed", "failed"]:
@@ -569,6 +600,17 @@ class CVIngestionWorkerService:
             elif key == "processing_log":
                 job.processing_log = value
 
+        apply_failures(job)
+        self.session.add(job)
+        self.session.commit()
+
+    def mark_file_failed(self, job_id: UUID, organization_id: UUID, file_name: str, reason: str):
+        job = self.session.get(CVIngestionJob, job_id, with_for_update=True, populate_existing=True)
+        if not job or job.organization_id != organization_id:
+            return
+        failure = {"status": "failed", "file": file_name, "reason": reason[:300]}
+        job.processing_log = with_failures(job.processing_log, [failure])
+        apply_failures(job)
         self.session.add(job)
         self.session.commit()
 
@@ -691,7 +733,7 @@ class CVIngestionWorkerService:
                     args=[str(app_id), str(tenant_id), file_path, parsed_data],
                 )
 
-    def process_cv_file(self, organization_id: UUID, position_id: UUID, file_name: str, file_content: bytes, source: str) -> Dict[str, Any]:
+    def process_cv_file(self, organization_id: UUID, position_id: UUID, file_name: str, file_content: bytes, source: str, job_id: UUID | None = None) -> Dict[str, Any]:
         """Stages a CV file and dispatches async parsing (Synchronous)."""
         staging_id = str(uuid.uuid4())
         base_dir = os.path.join(os.getcwd(), "static", "cvs", "staging", str(organization_id), str(position_id))
@@ -704,7 +746,7 @@ class CVIngestionWorkerService:
         if file_name.lower().endswith(".pdf"):
             celery_app.send_task(
                 "cv_parsing.extract_and_parse_cv",
-                args=[file_path, str(organization_id), str(position_id), source],
+                args=[file_path, str(organization_id), str(position_id), source, str(job_id) if job_id else None],
             )
             return {"status": "staged", "file": file_name}
         else:
@@ -727,11 +769,14 @@ class CVIngestionWorkerService:
                 
                 for file_name in valid_files:
                     file_content = z.read(file_name)
-                    if len(file_content) < 100:
-                        continue
-                        
                     basename = os.path.basename(file_name)
-                    res = self.process_cv_file(organization_id, position_id, basename, file_content, source="zip_upload")
+                    if len(file_content) < 100:
+                        processing_log.append(
+                            {"status": "failed", "file": basename, "reason": "the file is empty or cut off"}
+                        )
+                        skipped += 1
+                        continue
+                    res = self.process_cv_file(organization_id, position_id, basename, file_content, source="zip_upload", job_id=job_id)
                     
                     processing_log.append(res)
                     if res["status"] in {"processed", "staged"}:
@@ -762,7 +807,7 @@ class CVIngestionWorkerService:
         file_bytes = base64.b64decode(pdf_content)
         try:
             self.update_job_status(job_id, "processing")
-            res = self.process_cv_file(organization_id, position_id, pdf_name, file_bytes, source="pdf_upload")
+            res = self.process_cv_file(organization_id, position_id, pdf_name, file_bytes, source="pdf_upload", job_id=job_id)
             
             if res["status"] == "staged":
                 processed = 1
@@ -850,7 +895,7 @@ class CVIngestionWorkerService:
                     
                     file_content = fh.getvalue()
                     if len(file_content) > 0:
-                        res = self.process_cv_file(schedule.organization_id, schedule.position_id, item['name'], file_content, source="google_drive")
+                        res = self.process_cv_file(schedule.organization_id, schedule.position_id, item['name'], file_content, source="google_drive", job_id=job.id)
                         logger.info(f"Process CV File result for {item['name']}: {res['status']}")
                         processing_log.append(res)
                         if res["status"] in {"processed", "staged"}:
@@ -858,7 +903,9 @@ class CVIngestionWorkerService:
                         else:
                             skipped += 1
                     else:
-                        logger.warning(f"File {item['name']} is empty, skipping.")
+                        processing_log.append(
+                            {"status": "failed", "file": item['name'], "reason": "the file is empty"}
+                        )
                         skipped += 1
                 except Exception as file_e:
                     logger.error(f"Failed to download/process Drive file {item['name']}: {file_e}")

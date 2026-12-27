@@ -6,6 +6,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# ocr model for scanned cvs, cached in the image (own licence, see README)
+RUN python -c "from liteparse import models; models.pull('ocria-nano')"
+
 # Copy application
 COPY . .
 

@@ -71,6 +71,12 @@ graph TB
 - Retry, rate limit, daily limit per organization and cache for temperature 0
 - Grading uses two tasks (`grading_a`, `grading_b`) on different model families
 
+### 3. **CV text and OCR** (`/cv-parsing/extract-text`)
+- [LiteParse](https://github.com/run-llama/liteparse) reads the PDF; only pages without text go through OCR
+- **Setting**: `OCR_ENGINE=ocria-nano|tesseract`, or `ocr.engine` in the organization's AI settings
+- **Credit**: OCR by [OCRia-nano](https://huggingface.co/llamaindex/OCRia-nano) from LlamaIndex, under the OCRia-nano model licence (see the model page). It is not open source: commercial use is restricted above USD 2M revenue or funding, and in competing parsing services
+- 422 when a file is damaged, protected or has no readable text
+
 ---
 
 ## Setup & Installation

@@ -9,6 +9,7 @@ This task:
 """
 import logging
 import os
+import unicodedata
 from uuid import UUID
 
 import requests
@@ -19,6 +20,7 @@ from app.core.config import settings
 from app.db.session import sync_session_factory
 from app.models import CVAnalysis, CandidateApplication, QAGProcessingJob
 from app.services.cv_parsing import CVParsingWorkerService
+from app.services.cv_ingestion import CVIngestionWorkerService
 from worker.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -30,12 +32,18 @@ AI_SERVICE_URL = settings.AI_SERVICE_URL
 # TEXT EXTRACTION (runs in worker, not in ai-service)
 # =============================================================================
 
-def extract_text_from_pdf(file_path: str) -> str:
-    """
-    Extract raw text from a PDF file using PyMuPDF.
+class UnreadableCV(Exception):
+    """the file cannot be read. the message is shown in the import result."""
 
-    Text extraction is lightweight and runs directly in the worker
-    so we don't need to transfer binary file data over HTTP.
+
+def _has_text(page_text: str) -> bool:
+    return sum(ch.isalnum() for ch in page_text) >= 20
+
+
+def extract_text_from_pdf(file_path: str, organization_id: str | None = None) -> str:
+    """
+    Text of a PDF. PyMuPDF reads it here; only when a page has no text of its
+    own is the file sent to the ai-service, which runs ocr on those pages.
     """
     try:
         import fitz  # PyMuPDF
@@ -45,12 +53,45 @@ def extract_text_from_pdf(file_path: str) -> str:
             "Install it with: pip install PyMuPDF"
         )
 
-    doc = fitz.open(file_path)
-    text_parts = []
-    for page in doc:
-        text_parts.append(page.get_text())
-    doc.close()
-    return "\n".join(text_parts).strip()
+    try:
+        with fitz.open(file_path) as doc:
+            if doc.needs_pass:
+                raise UnreadableCV("the file is password protected")
+            # arabic pdfs often store presentation forms; nfkc gives normal letters
+            pages = [unicodedata.normalize("NFKC", page.get_text()) for page in doc]
+    except UnreadableCV:
+        raise
+    except Exception as exc:
+        raise UnreadableCV(f"the file is damaged ({exc})") from exc
+
+    if pages and all(_has_text(page) for page in pages):
+        return "\n".join(pages).strip()
+
+    headers = ai_service_headers()
+    if organization_id:
+        headers["X-Organization-Id"] = str(organization_id)
+    with open(file_path, "rb") as handle:
+        response = requests.post(
+            f"{AI_SERVICE_URL}/cv-parsing/extract-text",
+            headers=headers,
+            files={"file": (os.path.basename(file_path), handle, "application/pdf")},
+            timeout=600,
+        )
+    if response.status_code == 422:
+        raise UnreadableCV(str(response.json().get("detail")))
+    response.raise_for_status()
+    return response.json()["text"].strip()
+
+
+def _mark_failed(job_id: str | None, organization_id: str, file_path: str, reason: str) -> dict:
+    file_name = os.path.basename(file_path).split("_", 1)[-1]
+    logger.warning("[CVParsing] %s failed: %s", file_name, reason)
+    if job_id:
+        with sync_session_factory() as session:
+            CVIngestionWorkerService(session).mark_file_failed(
+                UUID(job_id), UUID(organization_id), file_name, reason
+            )
+    return {"status": "failed", "file": file_name, "reason": reason}
 
 
 # =============================================================================
@@ -141,18 +182,21 @@ def _maybe_trigger_qag_recompute(application_id: str, organization_id: str) -> N
 # =============================================================================
 
 @celery_app.task(bind=True, name="cv_parsing.extract_and_parse_cv", max_retries=2, default_retry_delay=30)
-def extract_and_parse_cv(self, file_path: str, organization_id: str, position_id: str, source: str):
+def extract_and_parse_cv(
+    self, file_path: str, organization_id: str, position_id: str, source: str, job_id: str | None = None
+):
     """
     Extract text, then call AI-service's parse-async endpoint.
     """
     logger.info("[CVParsing] Starting extraction for %s", file_path)
 
     try:
-        text = extract_text_from_pdf(file_path)
-        if not text or len(text.strip()) < 50:
-            logger.warning("[CVParsing] Text too short for %s, skipping", file_path)
-            # We can still notify webhook of failure, or just let it die.
-            return
+        try:
+            text = extract_text_from_pdf(file_path, organization_id)
+        except UnreadableCV as exc:
+            return _mark_failed(job_id, organization_id, file_path, str(exc))
+        if len(text) < 50:
+            return _mark_failed(job_id, organization_id, file_path, "not enough readable text for a cv")
 
         logger.info("[CVParsing] Extracted %d chars from %s", len(text), os.path.basename(file_path))
 
@@ -179,7 +223,10 @@ def extract_and_parse_cv(self, file_path: str, organization_id: str, position_id
         if isinstance(exc, requests.HTTPError):
             status_code = getattr(getattr(exc, "response", None), "status_code", None)
             if isinstance(status_code, int) and 400 <= status_code < 500 and status_code != 429:
+                _mark_failed(job_id, organization_id, file_path, f"cv service error {status_code}")
                 raise
+        if self.request.retries >= self.max_retries:
+            _mark_failed(job_id, organization_id, file_path, "the cv service did not answer")
         raise self.retry(exc=exc)
 
 @celery_app.task(bind=True, name="cv_parsing.persist_parsed_data", max_retries=2, default_retry_delay=5)

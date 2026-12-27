@@ -76,7 +76,10 @@ async def upload_zip_ingestion(
             job.processed_files = 1
             job.total_files = 1
             job.completed_at = datetime.utcnow()
+            job.processing_log = [{"status": "staged", "file": file.filename}]
             db.add(job)
+            job_id = str(job.id)
+            await db.commit()  # the worker may report a failure right away
 
             # Dispatch directly to cv_parsing worker (path only, tiny payload)
             from worker.tasks.cv_parsing import extract_and_parse_cv
@@ -84,9 +87,10 @@ async def upload_zip_ingestion(
                 file_path,
                 str(current_user.organization_id),
                 str(position_id),
-                "pdf_upload"
+                "pdf_upload",
+                job_id,
             )
-            results.append({"file": file.filename, "status": "staged", "job_id": str(job.id)})
+            results.append({"file": file.filename, "status": "staged", "job_id": job_id})
 
         else:
             # ZIP: existing path — encode + dispatch to zip ingestion worker
