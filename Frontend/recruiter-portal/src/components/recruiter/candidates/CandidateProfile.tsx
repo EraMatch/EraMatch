@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { CandidateNotes } from '../groups/results/CandidateNotes';
 import { ChevronLeft, Github, Mail, Phone, MapPin, Calendar, AlertTriangle, FileText, Video, BarChart3, MessageSquare, Download, CheckCircle, XCircle, TrendingUp, Play, Clock, ThumbsUp, ThumbsDown, Activity, Eye, MessageCircle, ExternalLink, FileCheck, Smile, Frown, Meh, Loader2, Lock, ShieldCheck, Award, Zap, Code2, Cpu, Layers, Globe, Terminal, Briefcase, Users } from 'lucide-react';
 
 interface CriterionScore {
@@ -144,7 +145,6 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
   const [githubQuestionTypeFilter, setGithubQuestionTypeFilter] = useState<'all' | 'mcq' | 'essay' | 'coding'>('all');
   const [showModuleDetail, setShowModuleDetail] = useState(false);
   const [showAIInterviewDetail, setShowAIInterviewDetail] = useState(false);
-  const [notesValue, setNotesValue] = useState('');
 
   const [assessmentResetLoading, setAssessmentResetLoading] = useState(false);
   const [assessmentResetMessage, setAssessmentResetMessage] = useState<string | null>(null);
@@ -1689,19 +1689,9 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
                   <h3 className="text-[16px] font-bold text-slate-800 font-['Arimo',sans-serif]">Recruiter Notes</h3>
                   <span className="text-[12px] text-slate-400 font-['Arimo',sans-serif]">Private to your team</span>
                 </div>
-                <textarea
-                  value={notesValue}
-                  onChange={(e) => setNotesValue(e.target.value)}
-                  placeholder="Add private notes about this candidate..."
-                  rows={10}
-                  className="w-full px-4 py-3 rounded-2xl border border-slate-200 font-['Arimo',sans-serif] text-[14px] text-slate-700 resize-none bg-white shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:border-transparent placeholder:text-slate-300 transition-shadow"
-                />
-                <div className="flex items-center justify-between">
-                  <span className="text-[12px] text-slate-400 font-['Arimo',sans-serif]">{notesValue.length} characters</span>
-                  <button className="h-[40px] px-6 rounded-xl bg-indigo-600 hover:bg-[#5558e3] font-['Arimo',sans-serif] text-[14px] text-white font-medium transition-colors shadow-sm">
-                    Save Notes
-                  </button>
-                </div>
+                {applicationId
+                  ? <CandidateNotes applicationId={applicationId} />
+                  : <p className="text-[14px] text-slate-500">Open the candidate from a group to see and add notes.</p>}
               </div>
             )}
 
