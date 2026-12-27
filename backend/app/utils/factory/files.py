@@ -5,6 +5,7 @@ import io
 import random
 import shutil
 import subprocess
+import unicodedata
 import wave
 from html import escape
 from pathlib import Path
@@ -209,7 +210,8 @@ def _stranded_heading(data: bytes, cv: dict) -> bool:
     doc = fitz.open("pdf", data)
     titles = {w.lower() for w in LABELS["en"].values()}
     for number in range(len(doc) - 1):
-        lines = [line.strip() for line in doc[number].get_text().splitlines() if line.strip()]
+        text = unicodedata.normalize("NFKC", doc[number].get_text())  # "fi" comes back as one glyph
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
         if lines and lines[-1].lower() in titles:
             return True
     return False

@@ -1,5 +1,6 @@
 import ast
 import copy
+import unicodedata
 from decimal import Decimal
 from pathlib import Path
 
@@ -143,6 +144,9 @@ def test_cv_layouts(story):
         doc = fitz.open(stream=files.cv_pdf(cv), filetype="pdf")
         assert 1 <= len(doc) <= 2, cv["path"]
         pages[cv["story"]] = doc
+        for page in list(doc)[:-1]:  # no section title left alone at the foot of a page
+            last = unicodedata.normalize("NFKC", page.get_text()).strip().splitlines()[-1].strip().lower()
+            assert last not in {w.lower() for w in files.LABELS["en"].values()}, cv["path"]
     assert "Delta Pay" in pages["strong"][0].get_text()
     assert pages["weak"][0].get_text().strip() == "" and pages["weak"][0].get_images()
     assert len({cv["style"] for cv in story.cvs}) >= 5
