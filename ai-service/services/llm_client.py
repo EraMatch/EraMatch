@@ -152,7 +152,7 @@ def _count_call(organization_id: str | None, limit: int) -> None:
     _calls[key] = _calls.get(key, 0) + 1
 
 
-async def _send(provider, model, messages, temperature, max_tokens, json_mode, host, timeout):
+async def _send(task, provider, model, messages, temperature, max_tokens, json_mode, host, timeout):
     """one http call, returns (text, usage)."""
     if provider == "nvidia":
         await _throttle_nvidia()
@@ -177,11 +177,16 @@ async def _send(provider, model, messages, temperature, max_tokens, json_mode, h
             body["format"] = "json"
 
     async with _http(timeout) as client:
-        resp = await client.post(url, json=body, headers=headers)
+        resp = await client.post(url, json=body, headers={**headers, "X-Task": task})
     resp.raise_for_status()
     payload = resp.json()
     if provider == "nvidia":
-        return payload["choices"][0]["message"]["content"] or "", payload.get("usage") or {}
+        choice = payload["choices"][0]
+        if choice.get("finish_reason") == "length":
+            raise ValueError("reply was cut off")
+        return choice["message"]["content"] or "", payload.get("usage") or {}
+    if payload.get("done_reason") == "length":
+        raise ValueError("reply was cut off")
     usage = {k: payload[k] for k in ("prompt_eval_count", "eval_count") if k in payload}
     return payload["message"]["content"] or "", usage
 
@@ -271,7 +276,7 @@ async def complete(
             try:
                 async with semaphore:
                     text, usage = await _send(
-                        provider, provider_model, messages, temperature, max_tokens,
+                        task, provider, provider_model, messages, temperature, max_tokens,
                         schema is not None, ollama_host, timeout or settings.LLM_TIMEOUT_SECONDS,
                     )
                 if not text.strip():

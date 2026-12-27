@@ -77,6 +77,8 @@ class Settings(BaseSettings):
     MIDAD_MODEL_REPO: str = "ehabnegm/Midad"
     MIDAD_MODEL_DIR: str = ""  # local copy, skips the download
 
+    GITHUB_API_URL: str = "https://api.github.com"
+
     # GitHub analysis runtime controls
     GH_ANALYSIS_HTTP_TIMEOUT_SECONDS: int = 30
     GH_ANALYSIS_REPO_SCOUT_LIMIT: int = 4

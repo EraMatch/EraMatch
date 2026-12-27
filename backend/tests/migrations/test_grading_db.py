@@ -85,7 +85,7 @@ async def test_essay_waits_for_approved_checks_then_scores(database, monkeypatch
 
     async def complete(task, messages, **kwargs):
         verdicts = [{"id": str(i), "verdict": "met", "quote": "add an index"} for i in range(1, 5)]
-        return {"data": {"verdicts": verdicts}, "provider": "fake", "model": task}
+        return {"data": {"checks": verdicts}, "provider": "fake", "model": task}
 
     monkeypatch.setattr(assessment, "record_grading", record)
     monkeypatch.setattr(llm, "complete", complete)

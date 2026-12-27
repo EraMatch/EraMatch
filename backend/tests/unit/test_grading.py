@@ -19,7 +19,7 @@ def says(verdicts, quotes=QUOTES):
 def graders(monkeypatch, a, b, models=("alpha", "beta")):
     async def complete(task, messages, **kwargs):
         index = 0 if task == "grading_a" else 1
-        return {"data": {"verdicts": (a, b)[index]}, "provider": "fake", "model": models[index]}
+        return {"data": {"checks": (a, b)[index]}, "provider": "fake", "model": models[index]}
 
     monkeypatch.setattr(llm, "complete", complete)
 

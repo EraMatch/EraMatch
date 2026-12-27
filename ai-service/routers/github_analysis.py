@@ -33,7 +33,7 @@ MAP_MODEL = settings.OLLAMA_GH_MAP_MODEL
 AUDIT_MODEL = settings.OLLAMA_GH_AUDIT_MODEL
 SYNTH_MODEL = settings.OLLAMA_GH_SYNTH_MODEL
 
-GITHUB_API = "https://api.github.com"
+GITHUB_API = settings.GITHUB_API_URL.rstrip("/")
 
 
 def _http_timeout() -> float:
@@ -523,7 +523,7 @@ async def _fetch_contributions_graphql(username: str, token: str) -> dict[str, A
 
     async with httpx.AsyncClient(timeout=_http_timeout()) as client:
         resp = await client.post(
-            "https://api.github.com/graphql",
+            f"{GITHUB_API}/graphql",
             json={"query": query, "variables": {"login": username, "from": from_date, "to": to_date}},
             headers=headers,
         )
