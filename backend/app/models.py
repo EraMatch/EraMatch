@@ -1536,3 +1536,50 @@ class AISettingChange(SQLModel, table=True):
     after: dict = Field(sa_column=Column(JSONB, nullable=False))
     updated_by: UUID = Field(foreign_key="organization_users.user_id")
     updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# =============================================================================
+# MCP: personal access tokens, pending actions, activity
+# =============================================================================
+
+
+class ApiToken(SQLModel, table=True):
+    __tablename__ = "api_tokens"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id")
+    # no foreign key: the organization admin login is not a row in organization_users
+    user_id: UUID = Field(index=True)
+    name: str = Field(max_length=100)
+    token_hash: str = Field(max_length=64, unique=True)
+    scope: str = Field(max_length=10)  # read, decide
+    expires_at: datetime
+    revoked_at: datetime | None = Field(default=None)
+    last_used_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class McpPendingAction(SQLModel, table=True):
+    """something an assistant prepared that the person has to confirm in the portal"""
+
+    __tablename__ = "mcp_pending_actions"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id")
+    user_id: UUID = Field(index=True)
+    kind: str = Field(max_length=20)  # note, decision
+    payload: dict = Field(default_factory=dict, sa_column=Column(JSONB))
+    status: str = Field(default="pending", max_length=20)  # pending, confirmed, discarded
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    resolved_at: datetime | None = Field(default=None)
+
+
+class McpActivity(SQLModel, table=True):
+    __tablename__ = "mcp_activity_log"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id")
+    user_id: UUID = Field(index=True)
+    token_id: UUID = Field(foreign_key="api_tokens.id")
+    tool: str = Field(max_length=60)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
