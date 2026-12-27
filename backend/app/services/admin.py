@@ -3,6 +3,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel import select, func, desc, col, cast, or_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.services import position_versions
 from app.models import (
     User, Organization, Position, Project, CandidateApplication, Hire, 
     CandidateStageProgress, OrganizationUser, UserPermission, PaymentMethod,
@@ -2009,7 +2010,22 @@ CandidateStageProgress.completed_at.isnot(None),
                 pos_res = await self.session.execute(pos_query)
                 position = pos_res.scalar_one_or_none()
                 
-                if position:
+                if position and position_versions.is_edit(req):
+                    # the live position is not touched until technical review passes
+                    if decision.status == "approved":
+                        req.assigned_tech_id = decision.assigned_tech_id or position.assigned_tech_id
+                        if not req.assigned_tech_id:
+                            raise HTTPException(status_code=400, detail="A Technical Recruiter must be assigned to approve a position.")
+                        position.assigned_tech_id = req.assigned_tech_id
+                        req.status = "technical_review"
+                        notification_msg = f"The changes to '{position.job_title}' were approved by Admin and are pending Technical Review."
+                    else:
+                        notification_msg = f"The changes to '{position.job_title}' were rejected. The approved version stays live."
+                        if decision.review_notes:
+                            notification_msg += f"\nNotes: {decision.review_notes}"
+                    self.session.add(position)
+
+                elif position:
                     if decision.status == "approved":
                         # Apply overrides and assignment
                         if decision.assigned_tech_id:

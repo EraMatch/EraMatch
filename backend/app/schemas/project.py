@@ -90,6 +90,12 @@ class PositionUpdate(BaseModel):
     work_type: str | None = None
     salary_min: float | None = None
     salary_max: float | None = None
+    employment_type: str | None = None
+    location_type: str | None = None
+    location_data: dict | None = None
+    years_of_experience: int | None = None
+    education_level: str | None = None
+    benefits: list[str] | None = None
     status: str | None = None
 
 

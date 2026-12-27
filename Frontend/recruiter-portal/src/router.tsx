@@ -202,7 +202,8 @@ const PositionDetailWrapper = () => {
             jobTitle: updated?.jobTitle ?? updated?.job_title ?? title,
             jobDescription: updated?.jobDescription ?? updated?.job_description ?? description,
         }));
-        toast.success('Position saved.');
+        const live = updated?.jobTitle === title && (updated?.jobDescription || '') === description;
+        toast.success(live ? 'Position saved.' : 'Changes sent for review. The approved version stays live.');
     };
 
     if (loading) return (

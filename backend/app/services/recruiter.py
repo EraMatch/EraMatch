@@ -6,6 +6,7 @@ from sqlmodel import select, func, col, desc, or_, exists
 from sqlalchemy.orm.attributes import flag_modified
 from datetime import datetime, timezone, timedelta
 from sqlalchemy import text
+from app.services import position_versions
 from app.core.ai_service import ai_service_headers
 from app.core.exceptions import NotFoundException, UnauthorizedException
 from app.core.config import settings
@@ -1302,87 +1303,74 @@ class RecruiterService:
                      from fastapi import HTTPException
                      raise HTTPException(status_code=400, detail="Cannot edit position while it is under review.")
 
-        # Check if significant fields are changed by HR on an open position, reset to review
-        trigger_review = False
-        if self.current_user.role == "hr" and pos.status in ["open", "rejected"]:
-            # Check if any significant fields are in update_data
-            # We exclude 'status' from triggering re-approval if it's just closing/opening without detail changes?
-            # Actually, per user request, any "edits" should be approved.
-            significant_fields = {"job_title", "job_description", "required_skills", "experience_level", 
-                                  "work_type", "salary_min", "salary_max"}
-            if any(field in update_data for field in significant_fields):
-                trigger_review = True
+        # edits by HR to an approved position wait for review as a new version
+        changes: dict = {}
+        if self.current_user.role == "hr" and pos.status in position_versions.APPROVED_STATUSES:
+            changes = position_versions.changed_fields(pos, update_data)
+            for field in position_versions.VERSIONED_FIELDS:
+                update_data.pop(field, None)
+        # a rejected position has no approved version, so editing it asks for review again
+        resubmit = (
+            self.current_user.role == "hr"
+            and pos.status == "rejected"
+            and any(field in update_data for field in position_versions.VERSIONED_FIELDS)
+        )
 
         for key, value in update_data.items():
             setattr(pos, key, value)
 
-        jd_fields = {"job_title", "job_description", "required_skills", "years_of_experience"}
-        if any(field in update_data for field in jd_fields):
+        if position_versions.JD_FIELDS & update_data.keys():
             await self._evaluate_position_hdeval_qag(pos, force=True)
-            
-        if trigger_review:
-            # Determine bypass
-            res_org = await self.session.execute(select(Organization).where(Organization.id == self.organization_id))
-            org = res_org.scalar_one_or_none()
-            bypass = org.settings.get("bypass_admin_approval", False) if org and org.settings else False
-            
-            new_status = "technical_review" if bypass else "pending"
-            approval_status = new_status
-            pos.status = new_status
-            
-            # Create Approval Request
-            from app.models import ApprovalRequest
-            
-            # Use updated pos data
-            request_data = {
-                "project_id": str(pos.project_id),
-                "job_title": pos.job_title,
-                "job_description": pos.job_description,
-                "required_skills": pos.required_skills,
-                "experience_level": pos.experience_level,
-                "work_type": pos.work_type,
-                "salary_min": float(pos.salary_min) if pos.salary_min else None,
-                "salary_max": float(pos.salary_max) if pos.salary_max else None,
-                "employment_type": pos.employment_type,
-                "location_type": pos.location_type,
-                "years_of_experience": pos.years_of_experience,
-                "education_level": pos.education_level,
-                "benefits": pos.benefits
-            }
 
-            requester_id = self.current_user.id
-            if self.current_user.role == "admin":
-                requester_id = pos.assigned_hr_id or pos.created_by_user_id or pos.assigned_tech_id or requester_id
-            
-            approval_req = ApprovalRequest(
-                organization_id=self.organization_id,
-                requester_id=requester_id,
-                request_type="position",
-                data=request_data,
-                status=approval_status,
-                entity_id=pos.id,
-                assigned_tech_id=pos.assigned_tech_id
-            )
-            self.session.add(approval_req)
-            
-            # Create Notification for Technical Recruiter
-            if pos.assigned_tech_id:
-                from app.models import Notification
-                tech_notification = Notification(
-                    organization_id=self.organization_id,
-                    recipient_user_id=pos.assigned_tech_id,
-                    title="Action Required: Position Update Review",
-                    message=f"A position you are assigned to has been updated and requires review: {pos.job_title}.",
-                    type="approval_request",
-                    data={"reference_id": str(pos.id)},
-                    action_url=f"/recruiter/positions/{pos.id}",
-                    is_read=False
-                )
-                self.session.add(tech_notification)
+        if changes or resubmit:
+            await self._request_position_review(pos, changes, resubmit)
 
         await self.session.commit()
         await self.session.refresh(pos)
         return pos
+
+    async def _request_position_review(self, pos: Position, changes: dict, resubmit: bool) -> None:
+        from app.models import ApprovalRequest, Notification
+
+        res_org = await self.session.execute(select(Organization).where(Organization.id == self.organization_id))
+        org = res_org.scalar_one_or_none()
+        bypass = org.settings.get("bypass_admin_approval", False) if org and org.settings else False
+        status = "technical_review" if bypass else "pending"
+
+        request = None
+        if resubmit:
+            pos.status = status
+            data = position_versions.proposed(pos, {})
+        else:
+            request = await position_versions.open_edit(self.session, pos)
+            if request:
+                changes = {**request.data.get("changes", {}), **changes}
+            data = {**position_versions.proposed(pos, changes), "is_edit": True, "changes": changes}
+
+        if request is None:
+            request = ApprovalRequest(
+                organization_id=self.organization_id,
+                requester_id=self.current_user.id,
+                request_type="position",
+                entity_id=pos.id,
+            )
+        request.data = data
+        request.status = status
+        request.assigned_tech_id = pos.assigned_tech_id
+        request.updated_at = datetime.utcnow()
+        self.session.add(request)
+
+        if pos.assigned_tech_id:
+            self.session.add(Notification(
+                organization_id=self.organization_id,
+                recipient_user_id=pos.assigned_tech_id,
+                title="Action Required: Position Update Review",
+                message=f"A position you are assigned to has been updated and requires review: {pos.job_title}.",
+                type="approval_request",
+                data={"reference_id": str(pos.id)},
+                action_url=f"/recruiter/positions/{pos.id}",
+                is_read=False,
+            ))
 
     async def delete_position(self, position_id: UUID) -> None:
         """Soft delete a position and its applications."""
@@ -2416,8 +2404,11 @@ class RecruiterService:
                 p_res = await self.session.execute(select(Position).where(Position.id == req.entity_id))
                 pos = p_res.scalar_one_or_none()
                 if pos:
-                    r_dict["position_title"] = pos.job_title
-                    r_dict["position_data"] = pos.model_dump() # Full details for review
+                    position_data = pos.model_dump()  # full details for review
+                    if position_versions.is_edit(req):
+                        position_data.update(req.data.get("changes") or {})
+                    r_dict["position_title"] = position_data["job_title"]
+                    r_dict["position_data"] = position_data
             elif req.request_type == "project":
                 project_name = None
                 project_data = req.data if isinstance(req.data, dict) else {}
@@ -2649,7 +2640,26 @@ class RecruiterService:
             if req.request_type == "position":
                 p_res = await self.session.execute(select(Position).where(Position.id == req.entity_id))
                 position = p_res.scalar_one_or_none()
-                if position:
+                if position and position_versions.is_edit(req):
+                    # a rejected edit leaves the approved version as it was
+                    if status == "approved":
+                        applied = position_versions.apply_edit(position, req)
+                        if position_versions.JD_FIELDS & applied:
+                            await self._evaluate_position_hdeval_qag(position, force=True)
+                        self.session.add(position)
+                    self.session.add(Notification(
+                        organization_id=self.organization_id,
+                        recipient_user_id=req.requester_id,
+                        type="alert",
+                        title=f"Position changes {status}",
+                        message=(
+                            f"The changes to '{position.job_title}' are now live."
+                            if status == "approved"
+                            else f"The changes to '{position.job_title}' were rejected. The approved version stays live."
+                        ),
+                        is_read=False,
+                    ))
+                elif position:
                     if status == "approved":
                         position.status = "open"
                         msg = f"Position '{position.job_title}' reviewed and approved by Technical Recruiter."
