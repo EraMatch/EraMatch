@@ -742,7 +742,16 @@ async def submit_video_response(
         question_text,
     )
 
-    response_id = str(uuid4())
+    # a retried or resumed upload replaces the earlier answer to the same question
+    previous = (await session.execute(
+        text("""
+            SELECT response_id FROM interview_responses
+            WHERE session_id = :session_id AND question_id = :question_id
+            LIMIT 1
+        """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
+        {"session_id": session_id, "question_id": question_id},
+    )).scalar_one_or_none()
+    response_id = str(previous) if previous else str(uuid4())
     
     # Save uploaded video to disk
     upload_dir = "static/uploads"
@@ -772,28 +781,39 @@ async def submit_video_response(
     # the read-then-write race that COUNT(*) has under concurrent uploads.
     next_order = None  # resolved inside the INSERT via a subquery
 
-    await session.execute(
-        text("""
-            INSERT INTO interview_responses (
-                response_id, session_id, question_id, question_order,
-                question_text, video_url, retake_number, answered_at, processing_status
-            ) VALUES (
-                :response_id, :session_id, :question_id,
-                COALESCE((SELECT MAX(question_order) FROM interview_responses WHERE session_id = :session_id), 0) + 1,
-                :question_text, :video_url, 1, NOW(), 'pending'
-            )
-        """).bindparams(
-            bindparam("response_id", type_=pgUUID(as_uuid=True)),
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "response_id": UUID(response_id),
-            "session_id": session_id,
-            "question_id": question_id,
-            "question_text": question_text,
-            "video_url": video_url_db,
-        }
-    )
+    if previous:
+        await session.execute(
+            text("""
+                UPDATE interview_responses
+                SET video_url = :video_url, answered_at = NOW(), processing_status = 'pending',
+                    transcript = NULL, ai_score = NULL, ai_feedback = NULL
+                WHERE response_id = :response_id
+            """).bindparams(bindparam("response_id", type_=pgUUID(as_uuid=True))),
+            {"response_id": UUID(response_id), "video_url": video_url_db},
+        )
+    else:
+        await session.execute(
+            text("""
+                INSERT INTO interview_responses (
+                    response_id, session_id, question_id, question_order,
+                    question_text, video_url, retake_number, answered_at, processing_status
+                ) VALUES (
+                    :response_id, :session_id, :question_id,
+                    COALESCE((SELECT MAX(question_order) FROM interview_responses WHERE session_id = :session_id), 0) + 1,
+                    :question_text, :video_url, 1, NOW(), 'pending'
+                )
+            """).bindparams(
+                bindparam("response_id", type_=pgUUID(as_uuid=True)),
+                bindparam("session_id", type_=pgUUID(as_uuid=True)),
+            ),
+            {
+                "response_id": UUID(response_id),
+                "session_id": session_id,
+                "question_id": question_id,
+                "question_text": question_text,
+                "video_url": video_url_db,
+            }
+        )
     await session.commit()
     
     # Queue processing task (using BackgroundTasks for MVP)
