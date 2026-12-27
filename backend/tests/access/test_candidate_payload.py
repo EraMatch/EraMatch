@@ -143,5 +143,6 @@ def test_config_start_and_resume_send_no_grading_data(client, assessment):
     for headers in (mine.headers["hr"], mine.headers["admin"], {}):
         assert client.get(f"{BASE}/config", headers=headers).status_code in (401, 422)
     theirs = other.headers["candidate"]
+    give_consent(client, theirs)
     assert client.get(f"{BASE}/config", headers=theirs).status_code == 404
     assert client.post(f"{BASE}/start", json=body, headers=theirs).status_code == 404
