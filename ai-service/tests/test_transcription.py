@@ -77,3 +77,12 @@ def test_nothing_in_the_service_can_make_up_a_transcript():
     with open(whisper.__file__) as source:
         text = source.read().lower()
     assert "mock" not in text and "0.95" not in text
+
+
+@pytest.mark.parametrize(
+    "text,detected,language",
+    [("hello there", "en", "en"), ("ازيك عامل ايه", "ar", "ar"), ("عملنا caching للصفحة", "ar", "mixed"), ("bonjour", "fr", None)],
+)
+def test_result_names_the_answer_language(monkeypatch, text, detected, language):
+    use(monkeypatch, detected, [segment(text)])
+    assert run("whisper")["answer_language"] == language

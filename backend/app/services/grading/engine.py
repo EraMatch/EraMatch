@@ -44,6 +44,26 @@ SYSTEM = (
 )
 
 
+def language_of(text: str) -> str | None:
+    """ar, en or mixed by script, counting words. none when there are no words."""
+    arabic = len(re.findall(r"[\u0621-\u064a]+", text or ""))
+    latin = len(re.findall(r"[A-Za-z]+", text or ""))
+    total = arabic + latin
+    if not total:
+        return None
+    if min(arabic, latin) / total >= 0.1:
+        return "mixed"
+    return "ar" if arabic > latin else "en"
+
+
+def overall_language(languages) -> str | None:
+    """one value for a stage: the shared language, or mixed."""
+    known = {x for x in languages if x}
+    if not known:
+        return None
+    return known.pop() if len(known) == 1 else "mixed"
+
+
 @dataclass
 class GradeResult:
     status: str  # graded | needs_review | grading_failed
@@ -55,6 +75,7 @@ class GradeResult:
     models: list = field(default_factory=list)
     prompt_version: str = PROMPT_VERSION
     check_version: int | None = None
+    language: str | None = None  # of the answer
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -65,6 +86,7 @@ class GradeResult:
             "prompt_version": self.prompt_version,
             "check_version": self.check_version,
             "checks": self.checks,
+            "language": self.language,
         }
 
 
@@ -116,7 +138,9 @@ def apply_person(result: GradeResult, decisions: dict[str, str]) -> GradeResult:
         decision = decisions.get(check["id"])
         if decision in ("met", "not_met"):
             check.update(verdict=decision, decided_by="person")
-    return total(checks, models=result.models, check_version=result.check_version)
+    return total(
+        checks, models=result.models, check_version=result.check_version, language=result.language
+    )
 
 
 async def grade(
@@ -126,6 +150,12 @@ async def grade(
     organization_id=None,
     check_version: int | None = None,
 ) -> GradeResult:
+    result = await _grade(question, answer, checks, organization_id, check_version)
+    result.language = language_of(answer)
+    return result
+
+
+async def _grade(question, answer, checks, organization_id, check_version) -> GradeResult:
     if not (answer or "").strip():
         return GradeResult("grading_failed", error="empty answer", check_version=check_version)
 

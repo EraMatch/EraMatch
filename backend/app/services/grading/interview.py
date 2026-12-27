@@ -2,7 +2,7 @@
 import asyncio
 
 from app.services.grading import store
-from app.services.grading.engine import GradeResult, grade
+from app.services.grading.engine import GradeResult, grade, language_of, overall_language
 from app.services.grading.record import record_grading
 
 
@@ -31,7 +31,9 @@ def grade_transcript(cursor, response_id: str, question: str, transcript: str) -
     )
     approved = cursor.fetchone()
     if not approved:
-        return GradeResult("needs_review", error="no approved checks for this question")
+        return GradeResult(
+            "needs_review", error="no approved checks for this question", language=language_of(transcript)
+        )
     return asyncio.run(grade(question, transcript, approved[0], organization_id, approved[1]))
 
 
@@ -84,6 +86,7 @@ def report_session(cursor, session_id) -> None:
         "model": ", ".join(sorted({m for g in gradings for m in g.get("models", [])})),
         "prompt_version": next((g["prompt_version"] for g in gradings if g.get("prompt_version")), None),
         "checks": [g.get("checks", []) for g in gradings],
+        "language": overall_language(g.get("language") for g in gradings),
     }
     cursor.execute(
         """

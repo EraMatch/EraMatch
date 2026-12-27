@@ -77,6 +77,24 @@ async def test_no_approved_checks_means_no_score():
     assert (points, result.status) == (None, "needs_review")
 
 
+@pytest.mark.parametrize(
+    "answer,language",
+    [("I add an index", "en"), ("بنعمل caching عشان السرعة", "mixed"), ("بنحسن سرعة الصفحة", "ar"), ("42", None)],
+)
+@pytest.mark.asyncio
+async def test_result_carries_the_answer_language(monkeypatch, answer, language):
+    graders(monkeypatch, AGREED, AGREED)
+    result = await engine.grade("q", answer, CHECKS)
+    assert result.meta()["language"] == language
+    assert engine.apply_person(result, {}).language == language
+
+
+def test_stage_language():
+    assert engine.overall_language(["ar", None, "ar"]) == "ar"
+    assert engine.overall_language(["ar", "en"]) == "mixed"
+    assert engine.overall_language([None]) is None
+
+
 @pytest.mark.parametrize("count", [3, 9])
 def test_four_to_eight_checks(count):
     with pytest.raises(ValueError):

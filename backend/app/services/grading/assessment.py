@@ -1,7 +1,7 @@
 """essay grading for written assessments, and reporting the session outcome."""
 from sqlalchemy import text
 
-from app.services.grading.engine import GradeResult, grade
+from app.services.grading.engine import GradeResult, grade, language_of, overall_language
 from app.services.grading.record import record_grading
 from app.services.grading.store import approved_checks
 
@@ -31,7 +31,9 @@ async def grade_essay(question, answer, check_set, organization_id, points_max):
         result = GradeResult("graded", score=0.0)
         return 0.0, {"ai_score": 0.0, "ai_feedback": "No answer was written.", "grading": result.as_dict()}, result
     if check_set is None:
-        result = GradeResult("needs_review", error="no approved checks for this question")
+        result = GradeResult(
+            "needs_review", error="no approved checks for this question", language=language_of(answer)
+        )
     else:
         checks, version = check_set
         result = await grade(question, answer, checks, organization_id, version)
@@ -77,6 +79,7 @@ async def report(session, session_id, results: list, score: float | None = None)
         "model": ", ".join(sorted({m for r in results for m in r.models})),
         "prompt_version": results[0].prompt_version if results else None,
         "checks": [r.meta() for r in results],
+        "language": overall_language(r.language for r in results),
     }
     for application_id, stage_id in rows:
         await record_grading(

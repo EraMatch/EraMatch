@@ -7,6 +7,7 @@ import base64
 import logging
 import math
 import os
+import re
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +30,17 @@ class TranscriptionError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+def answer_language(transcript: str, detected: str | None) -> str | None:
+    """ar, en or mixed, by the script of the words. none for other languages."""
+    arabic = len(re.findall(r"[\u0621-\u064a]+", transcript))
+    latin = len(re.findall(r"[A-Za-z]+", transcript))
+    if arabic and latin and min(arabic, latin) / (arabic + latin) >= 0.1:
+        return "mixed"
+    if arabic > latin:
+        return "ar"
+    return "en" if latin and detected in ("en", "ar") else None
 
 
 def get_model():
@@ -116,6 +128,7 @@ def _transcribe(path: str, language: str | None, engine: str) -> dict:
         "confidence": confidence,
         "duration": info.duration,
         "language": info.language,
+        "answer_language": answer_language(text, info.language),
         "engine": used,
     }
 

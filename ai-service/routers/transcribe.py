@@ -23,6 +23,7 @@ class TranscribeResponse(BaseModel):
     engine: str | None = None
     duration: float | None = None
     language: str | None = None
+    answer_language: str | None = None  # ar | en | mixed
 
 
 @router.post("/", response_model=TranscribeResponse)
