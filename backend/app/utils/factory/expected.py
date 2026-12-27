@@ -11,6 +11,7 @@ import sys
 from functools import lru_cache
 
 from . import catalog
+from .core import CONSENT_VERSION
 
 _PY = """
 import json, sys
@@ -60,7 +61,8 @@ def _checks_met(text: str, checks: list) -> list[int]:
 def _spec_by_text():
     essays, spoken = {}, {}
     for spec in catalog.POSITIONS.values():
-        essays[spec["essay"]["text"]] = spec["essay"]["checks"]
+        for essay in catalog.essays(spec):
+            essays[essay["text"]] = essay["checks"]
         for q in spec["interview"]:
             spoken[q["text"]] = q["checks"]
     return essays, spoken
@@ -81,6 +83,10 @@ def compute(ds) -> list[dict]:
     responses = _index(ds.rows, "interview_responses", "session_id")
     live = {s["session_id"]: s for s in ds.rows.get("li_v2_sessions", [])}
     stages = {s["stage_id"]: s for s in ds.rows.get("group_pipeline_stages", [])}
+    rated = {text: level for spec in catalog.POSITIONS.values() for dim in spec["live"]
+             for level, text in dim["answers"].items()}
+    consented = {c["candidate_id"] for c in ds.consents if c["version"] == CONSENT_VERSION}
+    owner = {a["application_id"]: a["candidate_id"] for a in ds.rows.get("candidate_applications", [])}
     out = []
     for progress in ds.rows.get("candidate_pipeline_progress", []):
         stage = stages[progress["stage_id"]]["stage_type"]
@@ -115,8 +121,7 @@ def compute(ds) -> list[dict]:
                     score = round(100 * met / total, 2)
             else:
                 said = [t["text"] for t in live[progress["session_id"]]["transcript"] if t["role"] == "candidate"]
-                ratings = [next(level for level, text in d["answers"].items() if text == s)
-                           for d, s in zip(catalog.LIVE_DIMENSIONS, said)]
+                ratings = [rated[text] for text in said]
                 score = round((sum(ratings) / len(ratings) - 1) / 2 * 100, 2)
         faults = ds.conditions.get(pid, [])
         if "ai_down" in faults:
@@ -129,7 +134,8 @@ def compute(ds) -> list[dict]:
         verdict = "not_graded" if score is None else "meets" if score >= mark else "below"
         out.append({"progress_id": pid, "stage": stage, "grading_status": status, "ai_score": score,
                     "pass_mark": mark, "verdict": verdict,
-                    "advance": {"meets": "allowed", "below": "needs_reason", "not_graded": "refused"}[verdict]})
+                    "advance": {"meets": "allowed", "below": "needs_reason", "not_graded": "refused"}[verdict],
+                    "recording_upload": "allowed" if owner[progress["application_id"]] in consented else "refused"})
     return out
 
 

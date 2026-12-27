@@ -31,7 +31,8 @@ def main(argv=None) -> int:
         if problems:
             print(f"{len(problems)} consistency problems", *problems[:20], sep="\n  ")
             return 1
-        print("consistency rules passed")
+        high, mean = check.closest(ds)
+        print(f"consistency rules passed; cv lines shared between two people: max {high:.1%}, average {mean:.2%}")
 
     if not args.no_db:
         from .load import AlreadyLoaded, load

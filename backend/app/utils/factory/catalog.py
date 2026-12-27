@@ -4,6 +4,8 @@ each rubric check carries the sentences that satisfy it, so the text of an answe
 alone says what it should score.
 """
 
+from .roles import backend, data, devops, frontend, hr, qa
+
 PASS_MARKS = {"assessment": 60, "ai_interview": 70, "live_interview": 50}
 STAGES = ("assessment", "ai_interview", "live_interview")
 
@@ -117,12 +119,6 @@ DATA_CODE = {
 
 BACKEND = {
     "key": "backend",
-    "duties": [
-        "Built REST endpoints for the {product} service and the migrations behind them.",
-        "Cut the slowest {product} queries from seconds to under 200 ms with indexes and query changes.",
-        "Moved long running {product} work into background jobs with retries.",
-        "Reviewed pull requests and wrote tests for the payment paths.",
-    ],
     "title": "Backend Engineer (Python)",
     "level": "mid",
     "years": 3,
@@ -233,12 +229,6 @@ BACKEND = {
 
 FRONTEND = {
     "key": "frontend",
-    "duties": [
-        "Built the {product} screens in React from the designer's files.",
-        "Made the {product} forms usable with a keyboard and a screen reader.",
-        "Reduced the first load of the {product} app on slow mobile connections.",
-        "Wrote component tests and reviewed pull requests.",
-    ],
     "title": "Frontend Engineer (React)",
     "level": "junior",
     "years": 1,
@@ -311,12 +301,6 @@ FRONTEND = {
 
 DATA = {
     "key": "data",
-    "duties": [
-        "Owned the nightly {product} pipeline in Airflow.",
-        "Wrote dbt models and tests for the {product} reporting tables.",
-        "Ran backfills without blocking the daily jobs.",
-        "Worked with finance to reconcile {product} totals.",
-    ],
     "title": "Data Engineer",
     "level": "mid",
     "years": 2,
@@ -387,8 +371,6 @@ DATA = {
     ],
 }
 
-POSITIONS = {p["key"]: p for p in (BACKEND, FRONTEND, DATA)}
-
 # vague sentences that satisfy no check
 FILLER = [
     "I think it depends on the situation and the team.",
@@ -398,45 +380,20 @@ FILLER = [
     "I would ask a senior colleague what to do.",
 ]
 
-LIVE_DIMENSIONS = [
-    {
-        "dimension_id": "technical_depth",
-        "name": "Technical depth",
-        "question": "What happens between a user clicking pay and the money being recorded?",
-        "answers": {
-            1: "The request goes to the server and then it is saved in the database, I think.",
-            2: "The API validates the request, writes a pending row, calls the provider and updates the row from the response.",
-            3: "We write a pending row under an idempotency key, call the provider, and reconcile from the webhook because the response can be lost.",
-        },
-    },
-    {
-        "dimension_id": "problem_solving",
-        "name": "Problem solving",
-        "question": "A page is slow only for one customer. Where do you look?",
-        "answers": {
-            1: "Maybe their internet is slow, I would tell them to refresh.",
-            2: "I would compare their data volume with others and check the slowest query for their account.",
-            3: "I would reproduce it with their data volume, trace one request end to end and check the query plan for skew before changing anything.",
-        },
-    },
-    {
-        "dimension_id": "communication",
-        "name": "Communication",
-        "question": "Explain a caching bug to someone in sales.",
-        "answers": {
-            1: "It is a cache thing, it is hard to explain.",
-            2: "We were showing a saved copy of the price, so some people saw the old one.",
-            3: "We kept a copy of the price to load faster and did not refresh it when it changed; it is fixed and no one was charged the old amount.",
-        },
-    },
-    {
-        "dimension_id": "ownership",
-        "name": "Ownership",
-        "question": "Tell me about something broken that was not your job.",
-        "answers": {
-            1: "I did not touch it because it belonged to another team.",
-            2: "I reported it to the owning team with the steps to reproduce it.",
-            3: "I reported it with a reproduction, offered a small fix, and followed up until the owning team released it.",
-        },
-    },
-]
+_DIMENSIONS = [("technical_depth", "Technical depth"), ("problem_solving", "Problem solving"),
+               ("communication", "Communication"), ("ownership", "Ownership")]
+
+POSITIONS = {p["key"]: p for p in (BACKEND, FRONTEND, DATA)}
+POSITIONS.update({m.POSITION["key"]: m.POSITION for m in (qa, devops, hr)})
+for _key, _module in (("backend", backend), ("frontend", frontend), ("data", data), ("qa", qa),
+                      ("devops", devops), ("hr", hr)):
+    _spec = POSITIONS[_key]
+    _spec["bank"] = _module.BANK
+    _spec["live"] = [
+        {"dimension_id": d, "name": n, "question": q, "answers": {1: low, 2: mid, 3: high}}
+        for (d, n), (q, low, mid, high) in zip(_DIMENSIONS, _module.BANK["live"])
+    ]
+
+
+def essays(spec):
+    return [spec["essay"]] + ([spec["essay2"]] if "essay2" in spec else [])

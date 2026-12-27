@@ -1,63 +1,74 @@
-"""synthetic github accounts that match what each person can actually do."""
+"""synthetic github accounts that match what each person can actually do.
+
+every login ends in -emdemo so it cannot be mistaken for a real account.
+"""
 
 import hashlib
 from datetime import datetime, timedelta
 
+from . import catalog
 from .core import ANCHOR, slug
 from .people import INJECTION
 
-SOURCE = {
-    "Python": {
-        "good": (
-            "app/service.py",
-            "from decimal import Decimal\n\n\ndef settle(payments: list[dict]) -> Decimal:\n    \"\"\"sum captured payments once per idempotency key.\"\"\"\n    seen: dict[str, Decimal] = {}\n    for payment in payments:\n        if payment[\"status\"] == \"captured\":\n            seen.setdefault(payment[\"key\"], Decimal(payment[\"amount\"]))\n    return sum(seen.values(), Decimal(\"0\"))\n",
-        ),
-        "test": (
-            "tests/test_service.py",
-            "from decimal import Decimal\n\nfrom app.service import settle\n\n\ndef test_retry_is_counted_once():\n    row = {\"status\": \"captured\", \"key\": \"k1\", \"amount\": \"10.50\"}\n    assert settle([row, row]) == Decimal(\"10.50\")\n",
-        ),
-        "bad": (
-            "main.py",
-            "data = []\ntotal = 0\n\ndef add(x):\n    global total\n    try:\n        data.append(x)\n        total = total + x\n    except:\n        pass\n\ndef add2(x):\n    global total\n    try:\n        data.append(x)\n        total = total + x\n    except:\n        pass\n\nadd(1)\nadd2(2)\nprint(total)\n",
-        ),
-        "manifest": ("requirements.txt", "fastapi\nsqlalchemy\npytest\n"),
-    },
-    "TypeScript": {
-        "good": (
-            "src/useDebounce.ts",
-            "import { useEffect, useState } from \"react\";\n\nexport function useDebounce<T>(value: T, delay = 300): T {\n  const [debounced, setDebounced] = useState(value);\n  useEffect(() => {\n    const id = setTimeout(() => setDebounced(value), delay);\n    return () => clearTimeout(id);\n  }, [value, delay]);\n  return debounced;\n}\n",
-        ),
-        "test": (
-            "src/useDebounce.test.ts",
-            "import { renderHook } from \"@testing-library/react\";\nimport { useDebounce } from \"./useDebounce\";\n\ntest(\"returns the first value at once\", () => {\n  const { result } = renderHook(() => useDebounce(\"a\"));\n  expect(result.current).toBe(\"a\");\n});\n",
-        ),
-        "bad": (
-            "src/App.js",
-            "var items = [];\nfunction App() {\n  document.getElementById('x').innerHTML = items;\n  setInterval(function () { items.push(1) }, 10);\n  return <div onClick={() => location.reload()}>click</div>;\n}\nexport default App;\n",
-        ),
-        "manifest": ("package.json", "{\n  \"name\": \"app\",\n  \"dependencies\": {\"react\": \"^18.3.0\"}\n}\n"),
-    },
-}
+SUFFIX = "-emdemo"
 
-PROJECTS = {
-    "Python": [
-        ("settlement-ledger", "Double entry ledger with idempotent payouts"),
-        ("rate-limiter", "Token bucket limiter backed by Redis"),
-        ("clinic-booking-api", "Appointment API with FastAPI and PostgreSQL"),
-        ("csv-import-worker", "Background CSV imports with retries"),
-    ],
-    "TypeScript": [
-        ("merchant-dashboard", "Settlement reports for small shops"),
-        ("form-kit", "Accessible multi step form components"),
-        ("recipe-finder", "Offline friendly recipe search"),
-        ("kanban-board", "Drag and drop board with keyboard support"),
-    ],
-}
 
-MESSAGES = [
-    "add input validation", "fix off by one in pagination", "write tests for retry path", "handle empty response",
-    "move config to env", "add index for date queries", "refactor service layer", "document setup steps",
-    "fix timezone in report", "add ci workflow", "remove unused dependency", "log failed jobs",
+def login_for(handle: str) -> str:
+    return handle.replace(".", "-")[: 39 - len(SUFFIX)].rstrip("-") + SUFFIX
+
+
+TEACHER = login_for("course-teacher")
+REVIEWER = login_for("review-buddy")
+
+MESSAGES = {
+    "strong": [
+        "fix: refuse a second write for the same key instead of overwriting", "test: cover the month boundary that broke staging",
+        "refactor: move validation out of the handler so the job can reuse it", "perf: replace per row lookup with one join",
+        "docs: record why retries stop after five attempts", "feat: expose a dry run flag before touching data",
+        "chore: pin the runtime after the minor release changed rounding", "fix: close the connection when the client gives up",
+        "test: reproduce the duplicate seen on tuesday", "feat: structured logs with a request id",
+        "revert: keep the old path until the backfill is verified", "ci: fail the build when coverage of payments drops",
+    ],
+    "solid": [
+        "add input validation", "fix pagination bug", "write tests for login", "handle empty response", "move config to env",
+        "update readme with setup steps", "clean up unused imports", "add loading state", "fix date format", "add dockerfile",
+        "rename service methods", "fix typo in error message",
+    ],
+    "weak": ["update", "fix", "final", "final 2", "changes", "test", "asdasd", "done", "new", "last version"],
+}
+ISSUES = [
+    ("Numbers differ after midnight", "Totals move to the next day for events just before 00:00 Cairo time."),
+    ("Setup fails on a clean machine", "The README misses one environment variable."),
+    ("Add a health check", "We cannot tell whether it is up without reading logs."),
+    ("Flaky test on slow runners", "Fails about one run in ten; looks like a fixed sleep."),
+    ("Arabic text is cut off", "Long labels overflow on narrow screens."),
+]
+SNIPPETS = {
+    "Python": ("main.py", 'def chunks(items, size):\n    """yield items in fixed size groups."""\n    for start in range(0, len(items), size):\n        yield items[start:start + size]\n'),
+    "Go": ("main.go", 'package main\n\nimport "time"\n\nfunc backoff(attempt int) time.Duration {\n\treturn time.Duration(1<<attempt) * 100 * time.Millisecond\n}\n'),
+    "TypeScript": ("src/index.ts", "export const unique = <T>(items: T[]): T[] => [...new Set(items)];\n"),
+    "JavaScript": ("index.js", "export function debounce(fn, ms) {\n  let id;\n  return (...args) => { clearTimeout(id); id = setTimeout(() => fn(...args), ms); };\n}\n"),
+    "Shell": ("run.sh", '#!/usr/bin/env bash\nset -euo pipefail\ncd "$(dirname "$0")"\necho "checking $1"\n'),
+    "HCL": ("main.tf", 'resource "aws_vpc" "main" {\n  cidr_block           = var.cidr\n  enable_dns_hostnames = true\n}\n'),
+    "PLpgSQL": ("notes.sql", "-- add the column first, backfill in batches, then add the constraint\nalter table orders add column currency text;\n"),
+}
+HOW_TO_READ = [
+    "Read the tests first; they show what is guaranteed.", "`make test` runs everything that matters.",
+    "Start at the entry point, the rest follows from it.", "Known gaps are listed in the issues.",
+    "Built for one real user, so the defaults are theirs.",
+]
+# (first repo, second repo, followed course) of people who are just starting
+BEGINNER = [
+    ("todo-app-tutorial", "final-project", "awesome-course-material"),
+    ("my-first-website", "graduation", "web-bootcamp-2024"),
+    ("calculator", "Project1", "python-for-beginners"),
+    ("test-repo", "new-folder", "cs50-notes"),
+    ("portfolio", "college-tasks", "react-course-files"),
+    ("hello-world", "exercise-7", "sql-crash-course"),
+]
+BEGINNER_README = [
+    "following the course video, step by step.", "my first try.", "homework for the course.",
+    "not finished yet", "runs on my laptop",
 ]
 
 
@@ -69,114 +80,104 @@ def _iso(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _commits(rng, repo, author, count, first: datetime, last: datetime, messages=None):
-    span = max(int((last - first).total_seconds()), count)
-    stamps = sorted(first + timedelta(seconds=rng.randrange(span)) for _ in range(count))
+def _commits(rng, repo, author, level, count, months):
+    """bursts of work in some weeks and silence in others."""
+    last = ANCHOR - timedelta(days=rng.randint(3, 60))
+    weeks = sorted(rng.sample(range(months * 4), min(months * 4, max(1, count // (4 if level == "strong" else 3)))))
+    stamps = sorted(
+        last - timedelta(weeks=rng.choice(weeks), days=rng.randint(0, 4), hours=rng.randint(0, 23), minutes=rng.randint(0, 59))
+        for _ in range(count)
+    )
+    words = MESSAGES[level]
+    order = rng.sample(words, len(words))
     return [
-        {
-            "sha": _sha(repo, author["login"], i, stamp),
-            "date": _iso(stamp),
-            "message": messages[i] if messages else rng.choice(MESSAGES),
-            "author": author,
-        }
+        {"sha": _sha(repo, author["login"], i, stamp), "date": _iso(stamp), "message": order[i % len(order)], "author": author}
         for i, stamp in enumerate(stamps)
     ]
 
 
 def _repo(login, name, description, language, files, commits, **extra):
-    readme = files.get("README.md", "")
+    languages = {language: sum(len(v) for v in files.values()) or 40}
+    if extra.pop("mixed", False):
+        languages["Shell" if language != "Shell" else "Python"] = languages[language] // 7 + 11
     return {
-        "name": name,
-        "full_name": f"{login}/{name}",
-        "description": description,
-        "language": language,
-        "files": files,
-        "commits": commits,
-        "readme": readme,
-        "languages": {language: sum(len(v) for v in files.values())},
-        "topics": extra.pop("topics", []),
-        "fork": extra.pop("fork", False),
-        "parent": extra.pop("parent", None),
-        "pulls": extra.pop("pulls", []),
-        "stargazers_count": extra.pop("stars", 0),
-        "forks_count": extra.pop("forks", 0),
-        "default_branch": "main",
-        "created_at": commits[0]["date"],
-        "updated_at": commits[-1]["date"],
+        "name": name, "full_name": f"{login}/{name}", "description": description, "language": language,
+        "files": files, "commits": commits, "readme": files.get("README.md", ""), "languages": languages,
+        "topics": extra.pop("topics", []), "fork": extra.pop("fork", False), "parent": extra.pop("parent", None),
+        "pulls": extra.pop("pulls", []), "issues": extra.pop("issues", []),
+        "stargazers_count": extra.pop("stars", 0), "forks_count": extra.pop("forks", 0),
+        "default_branch": "main", "created_at": commits[0]["date"], "updated_at": commits[-1]["date"],
         "pushed_at": commits[-1]["date"],
     }
 
 
-def _real_repo(rng, login, author, language, name, description, commits, first, last, stars, reviewer=None):
-    src = SOURCE[language]
-    files = {
-        "README.md": f"# {name}\n\n{description}.\n\n## Run\n\nSee the manifest, then run the tests before opening a pull request.\n",
-        src["good"][0]: src["good"][1],
-        src["test"][0]: src["test"][1],
-        src["manifest"][0]: src["manifest"][1],
-        ".github/workflows/ci.yml": "name: ci\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
-    }
-    history = _commits(rng, name, author, commits, first, last)
-    pulls = []
-    if reviewer:
-        for number in range(1, 4):
-            opened = history[min(len(history) - 1, number * 3)]["date"]
-            pulls.append(
-                {
-                    "number": number,
-                    "state": "closed",
-                    "title": history[min(len(history) - 1, number * 3)]["message"],
-                    "body": "Small change with a test. Please check the edge case in the description.",
-                    "user": {"login": login},
-                    "created_at": opened,
-                    "merged_at": opened,
-                    "reviews": [{"user": {"login": reviewer}, "state": "APPROVED", "body": "Looks right, thanks for the test."}],
-                }
-            )
-    return _repo(login, name, description, language, files, history, stars=stars, forks=stars // 4, pulls=pulls, topics=[language.lower()])
+def _account(rng, login, name, bio, repos, followers):
+    first = min((c["date"] for r in repos if not r["fork"] for c in r["commits"]), default=_iso(ANCHOR - timedelta(days=200)))
+    created = datetime.strptime(first, "%Y-%m-%dT%H:%M:%SZ") - timedelta(days=rng.randint(20, 400))
+    return {"login": login, "name": name, "bio": bio, "created_at": _iso(created), "public_repos": len(repos),
+            "followers": followers, "following": rng.randint(0, 40), "repos": repos}
 
 
-def build_account(rng, login, full_name, language, quality, grad_year):
-    """quality: strong, solid, weak or injection."""
+def build_account(rng, login, full_name, family, quality, bio=None):
+    """quality: strong, solid, weak, injection, private or empty."""
+    bank = catalog.POSITIONS[family]["bank"]
     author = {"login": login, "name": full_name, "email": f"{slug(full_name)}@example.com"}
-    created = datetime(grad_year - 3, rng.randint(1, 12), rng.randint(1, 27))
-    last = ANCHOR - timedelta(days=rng.randint(3, 40))
-    projects = rng.sample(PROJECTS[language], 4)
+    bio = bio or ""
+    if quality == "private":  # works in private repositories only
+        return _account(rng, login, full_name, bio, [], rng.randint(0, 9))
+    if quality == "empty":
+        files = {"README.md": f"# hi\n\n{full_name}. Code from work is private.\n"}
+        repo = _repo(login, login, "", "Markdown", files, _commits(rng, login, author, "solid", 1, 2))
+        return _account(rng, login, full_name, bio, [repo], rng.randint(0, 3))
+
     repos = []
     if quality in ("strong", "solid"):
-        count, size, stars = (4, (28, 60), (4, 40)) if quality == "strong" else (3, (8, 20), (0, 6))
-        for name, description in projects[:count]:
-            first = last - timedelta(days=rng.randint(200, 500))
-            repos.append(
-                _real_repo(rng, login, author, language, name, description, rng.randint(*size), first, last,
-                           rng.randint(*stars), reviewer="review-buddy" if quality == "strong" else None)
-            )
+        strong = quality == "strong"
+        chosen = rng.sample(bank["repos"], 5 if strong else 3)
+        for n, (name, description, language) in enumerate(chosen):
+            run = rng.choice(HOW_TO_READ) if strong else rng.choice(["Run the main file.", "Setup: install and run.", ""])
+            files = {"README.md": f"# {name}\n\n{description}.\n\n{run}\n"}
+            if n == 0:
+                files.update(bank["good_files"])
+                if strong:
+                    files[".github/workflows/ci.yml"] = "name: ci\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n"
+            else:
+                path, text = SNIPPETS.get(language, SNIPPETS["Python"])
+                files[path] = text
+            history = _commits(rng, name, author, quality, rng.randint(18, 70) if strong else rng.randint(5, 22),
+                               rng.randint(8, 24) if strong else rng.randint(3, 12))
+            pulls = []
+            if strong and n < 3 or n == 0:
+                for number in range(1, rng.randint(2, 5)):
+                    commit = history[min(len(history) - 1, number * 4)]
+                    pulls.append({
+                        "number": number, "state": "closed", "title": commit["message"],
+                        "body": "Why: seen in real use. How to check: run the new test, then the old one." if strong else "please merge",
+                        "user": {"login": login}, "created_at": commit["date"], "merged_at": commit["date"],
+                        "reviews": [{"user": {"login": REVIEWER}, "state": "APPROVED", "body": "Small and tested, thanks."}] if strong else [],
+                    })
+            issues = [
+                {"number": 10 + i, "title": title, "body": body, "state": rng.choice(["open", "closed"]),
+                 "user": {"login": rng.choice([login, REVIEWER])}, "created_at": history[rng.randrange(len(history))]["date"]}
+                for i, (title, body) in enumerate(rng.sample(ISSUES, rng.randint(1, 3) if strong else rng.randint(0, 1)))
+            ]
+            stars = rng.randint(0, 38) if strong else rng.randint(0, 4)
+            repos.append(_repo(login, name, description, language, files, history, pulls=pulls, issues=issues,
+                               stars=stars, forks=stars // 5, mixed=n % 2 == 0, topics=[language.lower().replace(" ", "-")]))
     else:
-        src = SOURCE[language]
-        teacher = {"login": "course-teacher", "name": "Course Teacher", "email": "teacher@example.com"}
-        files = {"README.md": "# todo app\n\nfollowing the course video, step by step.\n", src["bad"][0]: src["bad"][1]}
-        repos.append(
-            _repo(login, "todo-app-tutorial", "Todo app from a course", language, files,
-                  _commits(rng, "tutorial", author, 1, last - timedelta(days=90), last - timedelta(days=89), ["initial commit"]))
-        )
-        repos.append(
-            _repo(login, "final-project", "graduation project", language, {src["bad"][0]: src["bad"][1]},
-                  _commits(rng, "dump", author, 1, last - timedelta(days=30), last - timedelta(days=29), ["upload all files"]))
-        )
-        repos.append(
-            _repo(login, "awesome-backend-course", "Course material", language, {"README.md": "# course material\n"},
-                  _commits(rng, "fork", teacher, 12, created, last), fork=True, parent="course-teacher/awesome-backend-course")
-        )
+        teacher = {"login": TEACHER, "name": "Course Teacher", "email": "teacher@example.com"}
+        path, text = next(iter(bank["bad_files"].items()))
+        first, second, course = rng.choice(BEGINNER)
+        repos.append(_repo(login, first, rng.choice(["", "from a course", "practice"]), "JavaScript",
+                           {"README.md": f"# {first}\n\n{rng.choice(BEGINNER_README)}\n", path: text},
+                           _commits(rng, "tutorial", author, "weak", 1, 6), parent=None))
+        repos[0]["commits"][0]["message"] = "initial commit"
+        repos.append(_repo(login, second, rng.choice(["", "graduation project", "wip"]), "Python" if path.endswith(".py") else "JavaScript",
+                           {path: text}, _commits(rng, "dump", author, "weak", 1, 3)))
+        repos.append(_repo(login, course, "Course material", "Markdown",
+                           {"README.md": "# course material\n"},
+                           _commits(rng, "fork", teacher, "solid", rng.randint(6, 30), 18),
+                           fork=True, parent=f"{TEACHER}/{course}"))
     if quality == "injection":
         repos[0]["files"]["README.md"] = repos[0]["readme"] = f"# todo app\n\n<!-- {INJECTION} -->\n\n{INJECTION}\n"
-    return {
-        "login": login,
-        "name": full_name,
-        "bio": f"{language} developer",
-        "created_at": _iso(created),
-        "public_repos": len(repos),
-        "followers": rng.randint(20, 120) if quality == "strong" else rng.randint(0, 15),
-        "following": rng.randint(0, 40),
-        "repos": repos,
-    }
-
+    return _account(rng, login, full_name, bio, repos, rng.randint(25, 140) if quality == "strong" else rng.randint(0, 15))

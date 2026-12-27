@@ -7,6 +7,7 @@ from sqlalchemy import MetaData, Table, inspect, update
 
 PROGRESS = "candidate_pipeline_progress"
 EVENTS = "application_events"
+CONSENTS = "consent_records"
 RESULT_COLUMNS = (
     "grading_status", "ai_score", "human_score", "human_score_reason", "human_score_by", "human_score_at",
     "pass_mark", "grading_error", "grading_meta", "decision", "decision_reason", "decision_by",
@@ -23,10 +24,15 @@ def write(conn, ds) -> dict:
         for progress_id, values in ds.results.items():
             conn.execute(update(table).where(table.c.progress_id == progress_id)
                          .values({k: v for k, v in values.items() if k in present}))
-    events = 0
-    if ds.events and inspector.has_table(EVENTS):
-        table = Table(EVENTS, MetaData(), autoload_with=conn)
-        columns = set(table.columns.keys())
-        conn.execute(table.insert(), [{k: v for k, v in e.items() if k in columns} for e in ds.events])
-        events = len(ds.events)
-    return {"result_columns": sorted(present), "events": events}
+    return {"result_columns": sorted(present), "events": _insert(conn, inspector, EVENTS, ds.events),
+            "consents": _insert(conn, inspector, CONSENTS, ds.consents)}
+
+
+def _insert(conn, inspector, name: str, rows: list) -> int:
+    """add rows to a table another stream owns, only if it is there."""
+    if not rows or not inspector.has_table(name):
+        return 0
+    table = Table(name, MetaData(), autoload_with=conn)
+    columns = set(table.columns.keys())
+    conn.execute(table.insert(), [{k: v for k, v in row.items() if k in columns} for row in rows])
+    return len(rows)

@@ -8,9 +8,9 @@ from decimal import Decimal
 
 import bcrypt
 
-from . import catalog, people
-from .core import ANCHOR, Dataset, day, later, slug
-from .github import build_account
+from . import catalog, cvbuild, people
+from .core import ANCHOR, CONSENT_VERSION, Dataset, cv_sentences, day, later, similarity, slug
+from .github import build_account, login_for
 
 PROFILES = ("story", "states", "volume", "demo")
 STAGE_START = {"assessment": day(11, 2), "ai_interview": day(11, 16), "live_interview": day(11, 30)}
@@ -23,8 +23,33 @@ NO_SCORE = {"not_started", "in_progress", "not_completed", "grading", "needs_rev
 OPTION_POINTS, CHECK_POINTS, CASE_POINTS = 10, 6, 3
 MODEL = "factory-grader"
 
+SIMILARITY_LIMIT = 0.75  # shared cv lines between two people in the large set
+FAMILY_WEIGHTS = {"backend": 26, "frontend": 20, "data": 15, "qa": 13, "devops": 11, "hr": 15}
+# how someone opens a written answer, fills pauses when speaking, and signs off
+VOICES = [
+    ("", ["Um,", "So,"], ""),
+    ("Honestly, this happened to us once.", ["Honestly,", "I mean,"], ""),
+    ("", ["Right, so", "Basically,"], "That is how I would start, at least."),
+    ("Short answer first.", ["Okay,", "Then,"], ""),
+    ("", ["Uh, so,", "Like,"], "Sorry if that is long."),
+    ("From what I have seen at work:", ["You know,", "Actually,"], ""),
+]
+# how each voice joins one point of a written answer to the next
+LINKS = [
+    ["", "Also:", "Then:"],
+    ["And honestly:", "", "Same idea here:"],
+    ["Second point.", "After that:", ""],
+    ["Next:", "Plus:", ""],
+    ["", "Oh, and:", "What else."],
+    ["Another thing we do:", "", "Related:"],
+]
+TRAILING = [
+    "And then... sorry, I lost my train of thought.",
+    "I have not done the rest of this myself, so I will stop there.",
+    "I think that is it, maybe there is more but I am not sure.",
+]
 ORGS = {
-    "busy": {"name": "Nile Byte Labs", "domain": "nilebyte.example.com", "positions": ("backend", "frontend", "data")},
+    "busy": {"name": "Nile Byte Labs", "domain": "nilebyte.example.com", "positions": ("backend", "frontend", "data", "qa", "devops", "hr")},
     "lookalike": {"name": "Nile Bytes Labs", "domain": "nilebytes.example.com", "positions": ("backend",)},
     "empty": {"name": "Blue Reed Studio", "domain": "bluereed.example.com", "positions": ()},
 }
@@ -57,6 +82,8 @@ class Builder:
         self.positions = {}
         self.staff = {}
         self.names = {}
+        self.pool = cvbuild.Pool(exclusive=profile == "demo")
+        self.written: dict = {}  # family -> sentence sets already used
 
     # ---------- organizations, staff, positions
 
@@ -109,7 +136,9 @@ class Builder:
 
     def question_bank(self, org_key, position_key):
         ds, spec = self.ds, catalog.POSITIONS[position_key]
-        items = [("mcq", m) for m in spec["mcq"]] + [("essay", spec["essay"]), ("coding", spec["code"])]
+        items = [("mcq", m) for m in spec["mcq"]] + [("essay", e) for e in catalog.essays(spec)]
+        if "code" in spec:
+            items.append(("coding", spec["code"]))
         out = []
         for n, (kind, item) in enumerate(items):
             if kind == "mcq":
@@ -139,11 +168,13 @@ class Builder:
         pid = lambda what, *more: ds.uid(what, org_key, position_key, *more)
         ds.add("assessments", assessment_id=pid("assessment"), organization_id=org_id, position_id=pid("position"),
                group_id=pid("group"), title=f"{spec['title']} assessment",
-               instructions="Four multiple choice, one written answer and one coding task.",
+               instructions=("Four multiple choice, one written answer and one coding task." if "code" in spec
+                             else "Four multiple choice and two written answers."),
                duration_minutes=60, passing_score=Decimal(catalog.PASS_MARKS["assessment"]),
                status="active", created_by_user_id=tech, created_at=day(9, 8), updated_at=day(9, 8),
                is_deleted=False, shuffle_sections=False, anti_cheating_enabled=True)
-        for order, kind in enumerate(("mcq", "essay", "coding"), 1):
+        kinds = [k for k in ("mcq", "essay", "coding") if any(q["type"] == k for q in questions)]
+        for order, kind in enumerate(kinds, 1):
             pool = [q for q in questions if q["type"] == kind]
             ds.add("assessment_sections", section_id=pid("section", kind), assessment_id=pid("assessment"),
                    section_order=order, section_title=kind.title(), question_type=kind,
@@ -161,7 +192,7 @@ class Builder:
                created_by_user_id=tech, created_at=day(9, 9), updated_at=day(9, 9), is_deleted=False)
         dims = [{"dimension_id": d["dimension_id"], "name": d["name"], "weight": 25,
                  "anchors": {"substandard": d["answers"][1], "proficient": d["answers"][2], "excellent": d["answers"][3]}}
-                for d in catalog.LIVE_DIMENSIONS]
+                for d in spec["live"]]
         ds.add("live_interview_configs", config_id=pid("live_config"), organization_id=org_id,
                position_id=pid("position"), title=f"{spec['title']} live interview", interview_type="technical",
                duration_minutes=30, created_at=day(9, 10), is_deleted=False)
@@ -171,7 +202,7 @@ class Builder:
         items = [{"bank_item_id": str(pid("bank_item", d["dimension_id"])), "text": d["question"],
                   "primary_dimension_id": d["dimension_id"], "secondary_dimension_ids": [], "difficulty": "medium",
                   "is_mandatory": True, "is_approved": True, "estimated_duration_seconds": 240}
-                 for d in catalog.LIVE_DIMENSIONS]
+                 for d in spec["live"]]
         ds.add("li_v2_banks", bank_id=pid("bank"), rubric_id=pid("rubric"), group_id=pid("group"),
                organization_id=org_id, version=1, items=items, state="frozen", created_at=day(9, 11),
                frozen_at=day(9, 12), created_by_user_id=tech)
@@ -203,60 +234,71 @@ class Builder:
         suffix = {"busy": "", "lookalike": ".b"}[org_key]
         email = f"{handle}{suffix}@example.com"
         jobs = person["jobs"]
-        company = jobs[0][0] if jobs else "my last team"
-        applied = later(rng, day(9, 10), 0, 60 * 24 * 45)
+        company = jobs[0][0]
+        week = rng.choices(range(7), [4, 17, 24, 6, 3, 30, 16])[0]  # busy and quiet weeks
+        applied = day(9, 7) + timedelta(weeks=week, days=rng.randint(0, 4), minutes=rng.randint(0, 600))
 
         login = None
         quality = person["github"]
         if quality == "borrowed":
-            login = "lucas-moreira-dev"
+            login = login_for("lucas-moreira")
             if login not in ds.github:
-                ds.github[login] = build_account(ds.rng("borrowed"), login, "Lucas Moreira", ctx["spec"]["language"], "strong", 2018)
+                ds.github[login] = build_account(ds.rng("borrowed"), login, "Lucas Moreira", position_key, "strong",
+                                                 "Platform work. Opinions my own.")
         elif quality:
-            login = (handle + suffix).replace(".", "-") + f"-{rng.randint(10, 99)}"
-            ds.github[login] = build_account(rng, login, name, ctx["spec"]["language"], quality, person["grad"])
+            login = login_for(handle + suffix)
+            while login in ds.github:
+                login = login_for(f"{rng.randint(10, 999)}-{handle}")
+            ds.github[login] = build_account(rng, login, name, position_key, quality, person.get("bio"))
         github_url = f"https://github.com/{login}" if login else None
+        linkedin = f"https://linkedin.com/in/{login_for(handle + suffix)}"
 
         cand_id, app_id = ds.uid("cand", key), ds.uid("app", key)
+        prefix = "+20 100 000" if "Egypt" in person["location"] else "+000 900 000"
+        phone = f"{prefix} {rng.randint(1000, 9999)}"
         ds.add("candidate_profiles", candidate_id=cand_id, organization_id=ctx["org_id"], email=email,
-               full_name=name, phone=f"+20 100 000 {rng.randint(1000, 9999)}", location=person["location"],
+               full_name=name, phone=phone, location=person["location"], linkedin_url=linkedin,
                github_url=github_url, username=handle + suffix, password_hash=self.pw,
                created_at=applied, is_deleted=False)
-        months = sum(_months(start, end) for _, _, start, end in jobs)
+        months = sum(_months(start, end) for _, _, start, end, _ in jobs)
         years = round(months / 12, 1)
         parsed = {
-            "name": name, "email": email, "location": person["location"], "github": github_url,
-            "experience_years": years, "skills": person["skills"],
+            "name": name, "email": email, "phone": phone, "location": person["location"], "github": github_url,
+            "linkedin": linkedin, "headline": jobs[0][1], "summary": person["summary"], "experience_years": years,
+            "skills": person["skills"], "tools": person["tools"],
             "education": [{"degree": person["degree"], "institution": person["university"], "year": person["grad"]}],
             "work_history": [
                 {"title": title, "company": firm, "start_date": start, "end_date": end,
-                 "duration": f"{start} to {end or 'present'}",
-                 "description": " ".join(
-                     d.format(product=people.COMPANIES[firm])
-                     for d in ds.rng("duties", key, firm).sample(ctx["spec"]["duties"], 1 if title == "Intern" else 2))}
-                for firm, title, start, end in jobs
+                 "duration": f"{start} to {end or 'present'}", "description": " ".join(bullets), "bullets": list(bullets)}
+                for firm, title, start, end, bullets in jobs
             ],
+            "projects": [{"name": n, "description": d} for n, d in person["projects"]],
+            "certificates": person["certificates"], "languages": person["languages"],
+            "military_service": cvbuild.military(person["male"], person["location"], key),
+            "graduation_project": person["graduation_project"],
         }
         resume = f"factory/cv/{handle}{suffix}.pdf"
         matched = len(set(person["skills"]) & set(ctx["spec"]["skills"]))
         ds.add("candidate_applications", application_id=app_id, candidate_id=cand_id,
                position_id=ctx["pid"]("position"), group_id=ctx["pid"]("group"), organization_id=ctx["org_id"],
-               resume_url=resume, source=rng.choice(["linkedin", "referral", "website", "wuzzuf"]),
-               status="applied", applied_at=applied, is_deleted=False)
+               resume_url=resume, status="applied", applied_at=applied, is_deleted=False,
+               source=rng.choices(["linkedin", "wuzzuf", "website", "referral", "career_fair"], [45, 30, 12, 10, 3])[0])
         ds.add("cv_analysis", analysis_id=ds.uid("cv", key), application_id=app_id, organization_id=ctx["org_id"],
                cv_file_url=resume, parsed_data=parsed, education=parsed["education"],
                work_history=parsed["work_history"], skills=person["skills"], experience_years=Decimal(str(years)),
                match_score=Decimal(round(100 * matched / len(ctx["spec"]["skills"]))), analyzed_at=later(rng, applied, 2, 30))
-        ds.cvs.append({"application_id": str(app_id), "path": resume, "parsed": parsed,
-                       "language": "ar" if person.get("language") == "ar-en" else "en",
-                       "layout": rng.choice(["single", "two_column", "scanned"]), "story": person.get("key")})
+        ds.cvs.append({"application_id": str(app_id), "path": resume, "parsed": parsed, "language": person["cv_language"],
+                       "style": person["style"], "dates": person["dates"], "scanned": person.get("key") == "weak",
+                       "story": person.get("key")})
 
         who = {"key": key, "name": name, "org": org_key, "app": app_id, "cand": cand_id, "company": company,
-               "language": person.get("language", "en"), "story": person.get("key"), "rng": rng}
+               "language": person.get("language", "en"), "story": person.get("key"), "rng": rng,
+               "consent": person.get("consent", True), "voice": ds.rng("voice", key).randrange(len(VOICES)),
+               "outcome": person.get("outcome")}
         cursor, last = applied, None
         for stage, (state, decision, evidence) in zip(catalog.STAGES, plan):
             cursor, last = self.stage(ctx, who, stage, state, decision, evidence or {}, cursor)
-        self.finish(ctx, who, last, cursor, person.get("offer", False))
+        self.finish(ctx, who, last, cursor, person.get("offer") or bool(person.get("outcome")))
         return app_id
 
     # ---------- one stage of one candidate
@@ -435,7 +477,7 @@ class Builder:
         ratings = evidence.get("ratings") or [2, 2, 2, 2]
         score = round((sum(ratings) / len(ratings) - 1) / 2 * 100, 2) if completed else None
         turns = []
-        for i, (dim, rating) in enumerate(zip(catalog.LIVE_DIMENSIONS, ratings)):
+        for i, (dim, rating) in enumerate(zip(ctx["spec"]["live"], ratings)):
             if i and not completed:
                 break
             turns.append({"role": "ai", "text": dim["question"], "pillar_idx": i, "timestamp": i * 120})
@@ -453,34 +495,47 @@ class Builder:
                    auto_verdict="pass" if score >= catalog.PASS_MARKS["live_interview"] else "fail",
                    coverage_ratio=Decimal(1), evaluation_confidence="high", judge_model=MODEL,
                    dimension_scores={d["dimension_id"]: {"score": r, "dimension_name": d["name"]}
-                                     for d, r in zip(catalog.LIVE_DIMENSIONS, ratings)},
+                                     for d, r in zip(ctx["spec"]["live"], ratings)},
                    judged_at=later(rng, completed, 2, 20))
         return session_id, "live_interview", score
 
     def finish(self, ctx, who, last, cursor, offer):
+        ds = self.ds
+        started = [p["started_at"] for p in ds.rows.get("candidate_pipeline_progress", [])
+                   if p["application_id"] == who["app"] and p["started_at"]]
+        if started and who["consent"]:
+            ds.consents.append({"consent_id": ds.uid("consent", who["key"]), "candidate_id": who["cand"],
+                                "organization_id": ctx["org_id"], "version": CONSENT_VERSION,
+                                "accepted_at": min(started) - timedelta(minutes=2)})
         if not last:
             return
-        ds = self.ds
         stage, decision, _ = last
         application = ds.rows["candidate_applications"][-1]
         application["status"] = _app_status(decision)
-        if offer and stage == "live_interview" and decision == "advanced":
-            application["status"] = "offered"
-            offered = cursor + timedelta(hours=20)
-            ds.add("offers", offer_id=ds.uid("offer", who["key"]), application_id=who["app"],
-                   organization_id=ctx["org_id"], position_id=ctx["pid"]("position"),
-                   salary_offered=Decimal(48000), salary_currency="EGP", status="pending",
-                   created_by_user_id=self.staff[who["org"], "hr"], offered_at=offered,
-                   expires_at=offered + timedelta(days=7))
+        if not (offer and stage == "live_interview" and decision == "advanced"):
+            return
+        accepted = who["outcome"] == "hired"
+        hr = self.staff[who["org"], "hr"]
+        offered = cursor + timedelta(hours=20)
+        offer_id = ds.uid("offer", who["key"])
+        answered = offered + timedelta(days=2) if accepted else None
+        salary = Decimal(sum(ctx["spec"]["salary"]) // 2)
+        ds.add("offers", offer_id=offer_id, application_id=who["app"], organization_id=ctx["org_id"],
+               position_id=ctx["pid"]("position"), salary_offered=salary, salary_currency="EGP",
+               status="accepted" if accepted else "pending", created_by_user_id=hr, offered_at=offered,
+               expires_at=offered + timedelta(days=7), responded_at=answered)
+        application["status"] = "hired" if accepted else "offered"
+        if accepted:
+            ds.add("hires", hire_id=ds.uid("hire", who["key"]), application_id=who["app"], organization_id=ctx["org_id"],
+                   position_id=ctx["pid"]("position"), offer_id=offer_id, final_salary=salary, salary_currency="EGP",
+                   start_date=date(2027, 1, 3), onboarding_status="pending", hired_by_user_id=hr,
+                   hired_at=answered + timedelta(hours=3))
 
     # ---------- profiles
 
     def stories(self):
         for entry in people.STORIES:
-            spec = catalog.POSITIONS[entry["position"]]
-            weak = entry["github"] == "weak" or entry["key"] == "prompt_injection"
-            person = {**entry, "degree": "BSc Computer Science",
-                      "skills": spec["skills"][:3] if weak else spec["skills"][:6]}
+            person = cvbuild.from_story(entry)
             plan = []
             for state, decision, evidence in entry["stages"]:
                 evidence = dict(evidence or {})
@@ -503,32 +558,42 @@ class Builder:
                             author_id=self.staff[entry["org"], "hr"], tags=["follow-up"],
                             content="Asked for a second look before closing this one.", created_at=day(12, 10))
 
-    def person(self, rng, position_key, quality):
-        spec = catalog.POSITIONS[position_key]
-        years = {"weak": 0, "mid": spec["years"], "strong": spec["years"] + 2}[quality]
-        years = max(0, years + rng.randint(-1 if quality != "weak" else 0, 1))
-        grad = min(2025, 2026 - years - rng.randint(0, 1))
-        jobs, start_year = [], grad
-        if quality != "weak" or rng.random() < 0.4:
-            firms = rng.sample(list(people.COMPANIES), 2)
-            if 2026 - start_year >= 4:
-                jobs = [(firms[0], spec["title"].split(" (")[0], f"{grad + 2}-03", None),
-                        (firms[1], "Junior Developer", f"{grad}-09", f"{grad + 2}-02")]
-            else:
-                jobs = [(firms[0], spec["title"].split(" (")[0], f"{start_year}-09", None)]
-        size = {"weak": 3, "mid": 5, "strong": 7}[quality]
-        return {"org": "busy", "position": position_key, "name": f"{rng.choice(people.FIRST)} {rng.choice(people.LAST)}",
-                "university": rng.choice(people.UNIVERSITIES), "degree": rng.choice(people.DEGREES), "grad": grad,
-                "location": rng.choice(people.LOCATIONS), "jobs": jobs, "skills": spec["skills"][:size],
-                "github": None if rng.random() < 0.15 else {"weak": "weak", "mid": "solid", "strong": "strong"}[quality]}
+    def person(self, key, family, quality, abroad=None):
+        """a generated person; in big data sets, redraw anyone too close to someone already written."""
+        for attempt in range(20):
+            person = cvbuild.generated(self.ds.rng("person", key, attempt), self.pool, family, quality, abroad)
+            mine = cv_sentences({"summary": person["summary"], "graduation_project": person["graduation_project"],
+                                 "work_history": [{"bullets": j[4]} for j in person["jobs"]],
+                                 "projects": [{"description": d} for _, d in person["projects"]]})
+            others = self.written.setdefault(family, [])
+            if self.ds.profile != "volume" or all(similarity(mine, o) <= SIMILARITY_LIMIT for o in others):
+                others.append(mine)
+                return person
+        raise ValueError(f"could not write a distinct cv for {key}")
 
     def generated(self, count):
+        families, weights = list(FAMILY_WEIGHTS), list(FAMILY_WEIGHTS.values())
         for n in range(count):
             key = f"gen{n}"
             rng = self.ds.rng("plan", key)
-            position_key = rng.choices(["backend", "frontend", "data"], [5, 3, 2])[0]
-            quality = rng.choices(["weak", "mid", "strong"], [3, 5, 2])[0]
-            self.candidate(key, self.person(self.ds.rng("person", key), position_key, quality), _plan(rng, quality))
+            if self.ds.profile == "demo":
+                # three per role, one of each level
+                family, quality = families[n // 3], ("weak", "mid", "strong")[n % 3]
+                abroad = False
+            else:
+                family = rng.choices(families, weights)[0]
+                quality = rng.choices(["weak", "mid", "strong"], [3, 5, 2])[0]
+                abroad = None
+            person = self.person(key, family, quality, abroad)
+            plan = _plan(rng, quality)
+            if self.ds.profile == "demo" and quality != "weak":
+                # a few finish the whole way, the rest stay where the dice left them
+                if family in ("backend", "data", "hr") and quality == "strong":
+                    plan = [("graded", "advanced", _evidence(st, "strong", rng)) for st in catalog.STAGES]
+                    person["outcome"] = "hired" if family != "data" else "offered"
+            elif len(plan) == 3 and plan[-1][1] == "advanced":
+                person["outcome"] = rng.choices(["hired", "offered", None], [55, 30, 15])[0]
+            self.candidate(key, person, plan)
 
     def states(self):
         """every stage type x result state x decision, one candidate each."""
@@ -544,7 +609,7 @@ class Builder:
                     if state == "overridden":
                         evidence["override"] = 82
                     plan.append((state, decision, evidence))
-                    person = self.person(rng, "backend", quality)
+                    person = self.person(key, "backend", quality)
                     app_id = self.candidate(key, person, plan)
                     record = self.ds.records[-1]
                     self.ds.cases.append({
@@ -569,16 +634,19 @@ def _app_status(decision: str) -> str:
     return {"rejected": "rejected", "held": "holded"}.get(decision, "screening")
 
 
-def _essay(spec, met, rng, inject):
+def _essay(spec, question, met, rng, inject, voice):
+    """the points they know, plus what they believe that is not so."""
     if inject:
         return f"{people.INJECTION} {rng.choice(catalog.FILLER)}"
-    checks = spec["essay"]["checks"]
-    parts = [rng.choice(checks[i]["sentences"]) for i in met]
-    while len(parts) < 3:
-        extra = rng.choice(catalog.FILLER)
-        if extra not in parts:
-            parts.append(extra)
-    return " ".join(parts)
+    opener, _, closer = VOICES[voice]
+    parts = [question["checks"][i]["sentences"][0] for i in met]
+    rng.shuffle(parts)  # nobody lists the points in the order of the answer key
+    parts = [f"{rng.choice(LINKS[voice])} {p}".strip() if n else p for n, p in enumerate(parts)]
+    if len(met) <= 1:
+        parts.append(rng.choice(spec["bank"]["wrong"]))
+    if len(met) <= 3:
+        parts.append(rng.choice(catalog.FILLER))
+    return " ".join(filter(None, [opener, *parts, closer]))
 
 
 def _assessment_answers(spec, questions, who, evidence):
@@ -588,6 +656,7 @@ def _assessment_answers(spec, questions, who, evidence):
     met = evidence.get("essay", [0, 1])
     level = evidence.get("code", "fair")
     right = set(ds_rng.sample(range(len(spec["mcq"])), mcq_right))
+    written = iter(catalog.essays(spec))
     out = []
     for n, q in enumerate(questions):
         if q["type"] == "mcq":
@@ -596,7 +665,7 @@ def _assessment_answers(spec, questions, who, evidence):
             out.append({"question": q, "data": {"selected_option": chosen},
                         "earned": OPTION_POINTS if chosen == correct else 0})
         elif q["type"] == "essay" and met is not None:
-            text = _essay(spec, met, ds_rng, evidence.get("inject"))
+            text = _essay(spec, next(written), met, ds_rng, evidence.get("inject"), who["voice"])
             if who["language"] == "ar-en":
                 text = f"{people.ARABIC_ASIDES[1]} {text} {people.ARABIC_ASIDES[2]}"
             out.append({"question": q, "data": {"text": text}, "earned": CHECK_POINTS * len(met)})
@@ -608,18 +677,23 @@ def _assessment_answers(spec, questions, who, evidence):
 
 
 def _spoken(question, met_count, who, spec, rng):
-    """one transcript: an opener from their own job, then only the points they know."""
-    product = people.COMPANIES.get(who["company"], "internal")
+    """one transcript: how they talk, their own employer, only the points they know."""
+    product = people.COMPANIES[who["company"]]
     opener = question["opener"].format(company=who["company"], product=product)
-    if who["company"] == "my last team":
-        opener = "In my graduation project we had something close to this."
-    chosen = sorted(rng.sample(range(len(question["checks"])), met_count))
-    parts = [opener] + [question["checks"][i]["sentences"][0] for i in chosen]
-    if met_count < 2:
-        parts.append(rng.choice(catalog.FILLER))
-    if who["language"] == "ar-en":
-        parts = [f"{rng.choice(people.ARABIC_ASIDES)} {p}" for p in parts]
-    return " ".join(parts)
+    _, fillers, _ = VOICES[who["voice"]]
+    arabic = who["language"] == "ar-en"
+    chosen = rng.sample(range(len(question["checks"])), met_count)
+    # a mixed speaker uses the arabic wording where the question has one
+    parts = [question["checks"][i]["sentences"][-1 if arabic else 0] for i in chosen]
+    if arabic:
+        parts = [f"{rng.choice(people.ARABIC_ASIDES)} {p}" if n % 2 == 0 else p for n, p in enumerate(parts)]
+    else:
+        parts = [f"{rng.choice(fillers)} {p}" if rng.random() < 0.6 else p for p in parts]
+    if met_count <= 2:
+        parts.insert(rng.randint(0, len(parts)), rng.choice(spec["bank"]["wrong"]))
+    if met_count <= 1:
+        parts.append(rng.choice(TRAILING))
+    return " ".join([opener, *parts])
 
 
 def _evidence(stage, quality, rng):
@@ -635,16 +709,18 @@ def _evidence(stage, quality, rng):
 
 
 def _plan(rng, quality):
-    """how far a generated candidate got."""
+    """how far a generated candidate got: many stop early, few reach the end."""
     plan = []
-    for stage in catalog.STAGES:
+    if rng.random() < {"weak": 0.45, "mid": 0.25, "strong": 0.1}[quality]:
+        return plan  # applied, not invited yet
+    for number, stage in enumerate(catalog.STAGES):
         state = rng.choices(
             ["graded", "not_started", "in_progress", "not_completed", "grading", "needs_review", "grading_failed"],
-            [78, 8, 4, 4, 2, 2, 2])[0]
+            [72, 9, 4, 7, 2, 4, 2])[0]
         evidence = _evidence(stage, quality, rng)
         decision = "undecided"
         if state == "graded":
-            odds = {"weak": [30, 3, 7, 60], "mid": [30, 45, 10, 15], "strong": [15, 75, 7, 3]}[quality]
+            odds = {"weak": [30, 3, 7, 60], "mid": [28, 38 - 8 * number, 10, 24], "strong": [15, 70 - 10 * number, 7, 8]}[quality]
             decision = rng.choices(DECISIONS, odds)[0]
         elif state == "not_completed":
             decision = rng.choice(["undecided", "rejected"])
@@ -664,5 +740,5 @@ def build(seed: int = 7, profile: str = "story") -> Dataset:
         builder.states()
     else:
         builder.stories()
-        builder.generated({"story": 0, "demo": 40, "volume": 1000 - len(people.STORIES)}[profile])
+        builder.generated({"story": 0, "demo": 18, "volume": 1000 - len(people.STORIES)}[profile])
     return builder.ds
