@@ -7,6 +7,7 @@ failure never turns into a score.
 """
 import asyncio
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field
 
@@ -15,6 +16,18 @@ from app.integrations import llm
 PROMPT_VERSION = "grading-v1"
 MIN_CHECKS, MAX_CHECKS = 4, 8
 VERDICTS = ["met", "not_met", "unclear"]
+# whisper's own cut off for a failed decode, avg log probability -1
+MIN_TRANSCRIPT_CONFIDENCE = math.exp(-1)
+
+# why a result waits for a person, the portals read these. most urgent first
+REVIEW_REASONS = (
+    "checks_not_approved",
+    "low_transcript_quality",
+    "quote_not_found",
+    "graders_disagree",
+    "graders_not_independent",
+    "answers_pending",
+)
 
 VERDICT_SCHEMA = {
     "type": "object",
@@ -64,6 +77,12 @@ def overall_language(languages) -> str | None:
     return known.pop() if len(known) == 1 else "mixed"
 
 
+def stage_reason(reasons) -> str:
+    """one reason for a stage that needs review."""
+    found = set(reasons)
+    return next((r for r in REVIEW_REASONS if r in found), "answers_pending")
+
+
 @dataclass
 class GradeResult:
     status: str  # graded | needs_review | grading_failed
@@ -76,6 +95,7 @@ class GradeResult:
     prompt_version: str = PROMPT_VERSION
     check_version: int | None = None
     language: str | None = None  # of the answer
+    reason: str | None = None  # one of REVIEW_REASONS
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -87,6 +107,7 @@ class GradeResult:
             "check_version": self.check_version,
             "checks": self.checks,
             "language": self.language,
+            "review_reason": self.reason,
         }
 
 
@@ -127,7 +148,13 @@ def total(checks: list[dict], **extra) -> GradeResult:
     open_weight = sum(c["weight"] for c in checks if c["verdict"] == "unresolved")
     if open_weight:
         high = round(low + 100 * open_weight / weight, 1)
-        return GradeResult("needs_review", None, low, high, checks, **extra)
+        rejected = any(
+            "rejected_quote" in c.get(side, {})
+            for c in checks if c["verdict"] == "unresolved"
+            for side in ("a", "b")
+        )
+        reason = "quote_not_found" if rejected else "graders_disagree"
+        return GradeResult("needs_review", None, low, high, checks, reason=reason, **extra)
     return GradeResult("graded", low, low, low, checks, **extra)
 
 
@@ -197,4 +224,5 @@ async def _grade(question, answer, checks, organization_id, check_version) -> Gr
     result = total(resolved, models=models, check_version=check_version)
     if not independent:
         result.error = "both graders ran on the same model"
+        result.reason = "graders_not_independent"
     return result

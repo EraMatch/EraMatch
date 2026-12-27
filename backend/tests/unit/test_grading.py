@@ -32,6 +32,7 @@ async def test_worked_example_split_then_person_gives_80(monkeypatch):
     graders(monkeypatch, AGREED, says({"1": "met", "2": "met", "3": "not_met", "4": "not_met"}))
     result = await engine.grade("q", ANSWER, CHECKS)
     assert (result.status, result.score, result.low, result.high) == ("needs_review", None, 50, 80)
+    assert result.reason == "graders_disagree"
     decided = engine.apply_person(result, {"3": "met"})
     assert (decided.status, decided.score) == ("graded", 80)
 
@@ -50,6 +51,7 @@ async def test_a_quote_missing_from_the_answer_is_never_accepted(monkeypatch):
     result = await engine.grade("q", ANSWER, CHECKS)
     assert result.status == "needs_review" and result.score is None
     assert result.checks[3]["verdict"] == "unresolved"
+    assert result.meta()["review_reason"] == "quote_not_found"
 
 
 @pytest.mark.asyncio
@@ -57,6 +59,12 @@ async def test_same_model_twice_is_not_agreement(monkeypatch):
     graders(monkeypatch, AGREED, AGREED, models=("alpha", "alpha"))
     result = await engine.grade("q", ANSWER, CHECKS)
     assert result.status == "needs_review" and result.score is None
+    assert result.reason == "graders_not_independent"
+
+
+def test_a_stage_reports_its_most_urgent_reason():
+    assert engine.stage_reason([None, "graders_disagree", "checks_not_approved"]) == "checks_not_approved"
+    assert engine.stage_reason([None]) == "answers_pending"
 
 
 @pytest.mark.asyncio

@@ -192,7 +192,7 @@ def process_video_logic(
         conn = _get_db_conn()
         try:
             grading = interview_grading.grade_transcript(
-                conn.cursor(), response_id, question_text, transcript
+                conn.cursor(), response_id, question_text, transcript, confidence
             )
         finally:
             conn.close()

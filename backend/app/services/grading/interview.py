@@ -2,7 +2,14 @@
 import asyncio
 
 from app.services.grading import store
-from app.services.grading.engine import GradeResult, grade, language_of, overall_language
+from app.services.grading.engine import (
+    MIN_TRANSCRIPT_CONFIDENCE,
+    GradeResult,
+    grade,
+    language_of,
+    overall_language,
+    stage_reason,
+)
 from app.services.grading.record import record_grading
 
 
@@ -19,7 +26,9 @@ def organization_of(cursor, response_id: str):
     return str(row[0]) if row else None
 
 
-def grade_transcript(cursor, response_id: str, question: str, transcript: str) -> GradeResult:
+def grade_transcript(
+    cursor, response_id: str, question: str, transcript: str, confidence: float | None = None
+) -> GradeResult:
     organization_id = organization_of(cursor, response_id)
     cursor.execute(
         """
@@ -32,7 +41,19 @@ def grade_transcript(cursor, response_id: str, question: str, transcript: str) -
     approved = cursor.fetchone()
     if not approved:
         return GradeResult(
-            "needs_review", error="no approved checks for this question", language=language_of(transcript)
+            "needs_review",
+            error="no approved checks for this question",
+            language=language_of(transcript),
+            reason="checks_not_approved",
+        )
+    # not every engine reports confidence
+    if confidence is not None and confidence < MIN_TRANSCRIPT_CONFIDENCE:
+        return GradeResult(
+            "needs_review",
+            error="transcript quality too low to grade",
+            language=language_of(transcript),
+            check_version=approved[1],
+            reason="low_transcript_quality",
         )
     return asyncio.run(grade(question, transcript, approved[0], organization_id, approved[1]))
 
@@ -88,6 +109,8 @@ def report_session(cursor, session_id) -> None:
         "checks": [g.get("checks", []) for g in gradings],
         "language": overall_language(g.get("language") for g in gradings),
     }
+    if status == "needs_review":
+        meta["review_reason"] = stage_reason(g.get("reason") for g in gradings)
     cursor.execute(
         """
         SELECT oi.application_id, gps.stage_id
