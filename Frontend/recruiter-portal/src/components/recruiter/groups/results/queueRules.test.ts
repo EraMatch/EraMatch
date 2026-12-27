@@ -14,7 +14,7 @@ describe('review queue', () => {
         expect(tabOf(item({ grading_status: 'grading_failed', effective_score: null }))).toBe('needs_you');
         expect(tabOf(item({ grading_status: 'grading' }))).toBeNull();
         expect(tabOf(item({ grading_status: 'not_completed' }))).toBe('not_completed');
-        expect(tabOf(item({ decision: 'held', grading_status: 'grading_failed' }))).toBe('decided');
+        expect(tabOf(item({ decision: 'held', grading_status: 'grading_failed' }))).toBe('held');
     });
 
     it('asks for a score and a reason where the rules need them', () => {

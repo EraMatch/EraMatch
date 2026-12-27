@@ -2,7 +2,9 @@ import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { resultsService } from '../../../../services/results.service';
 import { recruiterService } from '../../../../services/recruiter.service';
-import { ScheduleInterviewModal } from '../ScheduleInterviewModal';
+import { CandidateNotes } from './CandidateNotes';
+import { ConfirmDialog } from './ConfirmDialog';
+import { topN, canOpenInterview } from './groupActions';
 import { m3 } from '../../../../lib/m3';
 import {
     TABS, tabOf, waitsForChecks, checkDecision, parseScore, sendable, describeResult, toCsv,
@@ -23,11 +25,15 @@ interface Props {
     stage: ResultStage;
     positionTitle: string;
     isLastStage: boolean;
+    // only the assigned hr or an admin decides, sends and offers
+    canDecide: boolean;
+    canExtend: boolean;
+    archived: boolean;
     onOpenCandidate: (applicationId: string, candidateId: string) => void;
     onOpenChecks: () => void;
 }
 
-export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpenCandidate, onOpenChecks }: Props) {
+export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDecide, canExtend, archived, onOpenCandidate, onOpenChecks }: Props) {
     const queryClient = useQueryClient();
     const key = ['groups', 'results', groupId, stage];
     const { data, error, isLoading, refetch } = useQuery({ queryKey: key, queryFn: () => resultsService.get(groupId, stage), staleTime: 0 });
@@ -36,10 +42,14 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpen
     const [ask, setAsk] = useState<Ask | null>(null);
     const [message, setMessage] = useState('');
     const [historyFor, setHistoryFor] = useState<string | null>(null);
-    const [scheduleFor, setScheduleFor] = useState<ResultItem | null>(null);
+    const [notesFor, setNotesFor] = useState<string | null>(null);
+    const [interviewFor, setInterviewFor] = useState<ResultItem[] | null>(null);
+    const [top, setTop] = useState('');
 
     const items = data?.items ?? [];
-    const shown = items.filter((i) => tabOf(i) === tab);
+    // best score first, people without one last
+    const shown = items.filter((i) => tabOf(i) === tab)
+        .sort((a, b) => (b.effective_score ?? -1) - (a.effective_score ?? -1));
     const working = items.filter((i) => tabOf(i) === null).length;
     const selected = shown.filter((i) => picked.has(i.application_id));
     const passMark = data?.pass_mark ?? null;
@@ -79,6 +89,27 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpen
     };
     const ids = (list: ResultItem[]) => list.map((i) => i.application_id);
 
+    const pick = (list: ResultItem[]) => {
+        setPicked(new Set(ids(list)));
+        setAsk(null);
+    };
+    const live = stage === 'live_interview' && !archived;
+    // one at a time, so one refusal does not hide what the others did
+    const openInterviews = async (people: ResultItem[]) => {
+        const failed: string[] = [];
+        for (const person of people) {
+            try {
+                await recruiterService.scheduleInterview(groupId, {
+                    application_id: person.application_id, scheduled_at: new Date().toISOString(), duration_minutes: 60,
+                });
+            } catch (e: any) {
+                failed.push(`${person.name}: ${e.message}`);
+            }
+        }
+        if (failed.length) throw new Error(failed.join('; '));
+    };
+    const toInterview = selected.filter(canOpenInterview);
+
     const exportCsv = () => {
         const url = URL.createObjectURL(new Blob([toCsv(selected.length ? selected : shown)], { type: 'text/csv;charset=utf-8' }));
         const link = document.createElement('a');
@@ -102,21 +133,20 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpen
         <button type="button" className={m3.outlined} disabled={action.isPending} onClick={onClick}>{label}</button>
     );
     const rowActions = (i: ResultItem): ReactNode => {
+        if (archived) return null;
         const one = [i.application_id];
         const change = rowButton(i.effective_score === null ? 'Score by hand' : 'Change score', () => open({ kind: 'score', items: [i] }));
-        if (tab === 'decided') {
-            return (
-                <>
-                    {i.can_undo && rowButton('Undo', () => act(() => resultsService.undo(groupId, stage, one), `${i.name} is undecided again.`))}
-                    {stage === 'live_interview' && i.decision === 'advanced' && rowButton('Schedule', () => setScheduleFor(i))}
-                </>
-            );
-        }
+        const interview = live && canOpenInterview(i) && rowButton('Open interview', () => setInterviewFor([i]));
+        const decideOne = (label: string, decision: Decision) =>
+            canDecide && rowButton(label, () => open({ kind: 'decide', decision, items: [i] }));
+        const undo = canDecide && i.can_undo && rowButton('Undo', () => act(() => resultsService.undo(groupId, stage, one), `${i.name} is undecided again.`));
+        if (tab === 'decided') return <>{undo}{interview}</>;
+        if (tab === 'held') return <>{decideOne('Advance', 'advanced')}{decideOne('Reject', 'rejected')}{undo}</>;
         if (tab === 'not_completed') {
             return (
                 <>
-                    {rowButton('Give more time', () => open({ kind: 'extend', items: [i] }))}
-                    {rowButton('Reject', () => open({ kind: 'decide', decision: 'rejected', items: [i] }))}
+                    {canExtend && rowButton('Give more time', () => open({ kind: 'extend', items: [i] }))}
+                    {decideOne('Reject', 'rejected')}
                 </>
             );
         }
@@ -124,7 +154,7 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpen
             <>
                 {i.grading_status === 'grading_failed' && rowButton('Retry', () => act(() => resultsService.retry(groupId, stage, one), `Grading ${i.name} again.`))}
                 {change}
-                {stage === 'live_interview' && rowButton('Schedule', () => setScheduleFor(i))}
+                {interview}
             </>
         );
     };
@@ -144,7 +174,7 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpen
                     ))}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                    <button type="button" className={m3.outlined} onClick={() => open({ kind: 'pass-mark', items: [] })}>
+                    <button type="button" className={m3.outlined} disabled={archived} onClick={() => open({ kind: 'pass-mark', items: [] })}>
                         Pass mark {passMark === null ? 'not set' : `${passMark}%`}
                     </button>
                     <button type="button" className={m3.outlined} disabled={!shown.length} onClick={exportCsv}>Export CSV</button>
@@ -186,7 +216,7 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpen
                 {shown.map((i) => (
                     <li key={i.application_id} className="rounded-2xl bg-[#F3F2FA] p-4">
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                            {(tab === 'ready' || tab === 'decided') && (
+                            {(tab === 'ready' || tab === 'decided') && (canDecide || live) && (
                                 <input type="checkbox" className="h-5 w-5 shrink-0" aria-label={`Select ${i.name}`}
                                     checked={picked.has(i.application_id)} onChange={() => toggle(i.application_id)} />
                             )}
@@ -210,22 +240,37 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpen
                             </div>
                             <div className="flex flex-wrap gap-2">
                                 {rowActions(i)}
+                                <button type="button" className={m3.outlined} aria-expanded={notesFor === i.application_id}
+                                    onClick={() => setNotesFor(notesFor === i.application_id ? null : i.application_id)}>Notes</button>
                                 <button type="button" className={m3.outlined} aria-expanded={historyFor === i.application_id}
                                     onClick={() => setHistoryFor(historyFor === i.application_id ? null : i.application_id)}>History</button>
                             </div>
                         </div>
+                        {notesFor === i.application_id && <CandidateNotes applicationId={i.application_id} />}
                         {historyFor === i.application_id && <History groupId={groupId} applicationId={i.application_id} />}
                     </li>
                 ))}
             </ul>
 
-            {tab === 'ready' && shown.length > 0 && (
+            {tab === 'ready' && shown.length > 0 && canDecide && (
+                <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); pick(topN(shown, Number(top))); }}>
+                    <label className="text-sm">Top
+                        <input type="number" min={1} className="mx-2 w-20 rounded-xl border border-[#777680] px-3 py-2 text-sm focus:outline-2 focus:outline-[#4F55C9]"
+                            value={top} onChange={(e) => setTop(e.target.value)} />
+                    </label>
+                    <button type="submit" className={m3.outlined} disabled={!topN(shown, Number(top)).length}>Select top</button>
+                    <button type="button" className={m3.outlined} disabled={passMark === null}
+                        onClick={() => pick(shown.filter((i) => i.verdict === 'meets'))}>Select all meeting the pass mark</button>
+                    <span className={m3.supporting}>Ties at the cut are included.</span>
+                </form>
+            )}
+            {tab === 'ready' && shown.length > 0 && (canDecide || live) && (
                 <div className="flex flex-wrap items-center gap-2">
                     <button type="button" className={m3.outlined}
-                        onClick={() => setPicked(new Set(selected.length === shown.length ? [] : ids(shown)))}>
+                        onClick={() => pick(selected.length === shown.length ? [] : shown)}>
                         {selected.length === shown.length ? 'Clear selection' : 'Select all'}
                     </button>
-                    {(['advanced', 'held', 'rejected'] as Decision[]).map((decision) => (
+                    {canDecide && (['advanced', 'held', 'rejected'] as Decision[]).map((decision) => (
                         <button key={decision} type="button" className={decision === 'advanced' ? m3.filled : m3.outlined}
                             disabled={!selected.length || action.isPending} onClick={() => open({ kind: 'decide', decision, items: selected })}>
                             {VERB[decision]}
@@ -234,7 +279,14 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpen
                     <span className={m3.supporting}>{selected.length} selected</span>
                 </div>
             )}
-            {tab === 'decided' && (toSend.length > 0 || (isLastStage && offerable.length > 0)) && (
+            {live && toInterview.length > 0 && (tab === 'ready' || tab === 'decided') && (
+                <div>
+                    <button type="button" className={m3.outlined} onClick={() => setInterviewFor(toInterview)}>
+                        Open interviews ({toInterview.length})
+                    </button>
+                </div>
+            )}
+            {tab === 'decided' && canDecide && (toSend.length > 0 || (isLastStage && offerable.length > 0)) && (
                 <div className="flex flex-wrap gap-2">
                     {toSend.length > 0 && (
                         <button type="button" className={m3.filled} onClick={() => open({ kind: 'send', items: toSend })}>
@@ -249,10 +301,17 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, onOpen
                 </div>
             )}
 
-            {scheduleFor && (
-                <ScheduleInterviewModal isOpen candidateName={scheduleFor.name} applicationId={scheduleFor.application_id}
-                    onClose={() => setScheduleFor(null)}
-                    onSchedule={async (body) => { await recruiterService.scheduleInterview(groupId, body); }} />
+            {interviewFor && (
+                <ConfirmDialog title={`Open the live interview for ${interviewFor.length}?`} confirm="Open"
+                    onCancel={() => setInterviewFor(null)}
+                    onConfirm={() => {
+                        const people = interviewFor;
+                        setInterviewFor(null);
+                        act(() => openInterviews(people), `Live interview opened for ${people.map((i) => i.name).join(', ')}.`);
+                    }}>
+                    {interviewFor.map((i) => i.name).join(', ')} can join from the candidate portal once opened.
+                    A date, time or meeting link can not be saved yet, so tell them when to join.
+                </ConfirmDialog>
             )}
         </section>
     );
