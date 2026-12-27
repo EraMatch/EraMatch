@@ -100,7 +100,7 @@ export function GroupPageShell({
 
     const who = {
         role: recruiterType === 'technical' ? 'technical' : 'hr',
-        userId: JSON.parse(localStorage.getItem('user') || '{}').id ?? '',
+        userId: JSON.parse(localStorage.getItem('user') || '{}').user_id ?? '',
         assignedHrId: (groupDetail as any)?.assigned_hr?.id ?? null,
     };
     const can = groupActions(who, groupStatus, lifecycleStages, rawView.stage);
@@ -151,10 +151,11 @@ export function GroupPageShell({
         staleTime: 0,
     });
     const openStatus = (c: any) => c.status === 'applied' || c.status === 'screening';
+    const open = new Set(candidates.filter(openStatus).map((c: any) => String(c.application_id)));
     const inviteCount: number | null = !previousStage
-        ? candidates.filter(openStatus).length
+        ? open.size
         : previous.data && !previous.isFetching
-            ? previous.data.items.filter((i) => i.decision === 'advanced').length
+            ? previous.data.items.filter((i) => i.decision === 'advanced' && open.has(i.application_id)).length
             : null;
 
     const handleStartStage = async (stage: string) => {
@@ -371,7 +372,7 @@ export function GroupPageShell({
                 <LiveInterviewMonitor groupId={groupId} groupName={groupName} onClose={() => setMonitor(false)} onViewResults={setLiveSession} />
             )}
             {liveSession && (
-                <div className="fixed inset-0 z-50 overflow-y-auto bg-white">
+                <div className="fixed inset-0 z-50 overflow-y-auto bg-white pl-20">
                     <button type="button" className={`m-4 ${m3.outlined}`} onClick={() => setLiveSession(null)}>Back to monitor</button>
                     <LiveInterviewResults sessionId={liveSession} onClose={() => setLiveSession(null)} />
                 </div>

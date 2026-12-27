@@ -50,7 +50,8 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDec
     // best score first, people without one last
     const shown = items.filter((i) => tabOf(i) === tab)
         .sort((a, b) => (b.effective_score ?? -1) - (a.effective_score ?? -1));
-    const working = items.filter((i) => tabOf(i) === null).length;
+    const waiting = items.filter((i) => tabOf(i) === null);
+    const working = waiting.length;
     const selected = shown.filter((i) => picked.has(i.application_id));
     const passMark = data?.pass_mark ?? null;
 
@@ -165,7 +166,7 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDec
     return (
         <section className="flex flex-col gap-4" aria-label="Review queue">
             <div className="flex flex-wrap items-center justify-between gap-3">
-                <div role="tablist" aria-label="Queue" className="flex max-w-full gap-2 overflow-x-auto">
+                <div role="tablist" aria-label="Queue" className="flex max-w-full flex-wrap gap-2">
                     {TABS.map((t) => (
                         <button key={t.key} type="button" role="tab" aria-selected={tab === t.key}
                             className={`whitespace-nowrap ${tab === t.key ? m3.filled : m3.outlined}`} onClick={() => switchTab(t.key)}>
@@ -181,7 +182,27 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDec
                 </div>
             </div>
 
-            {working > 0 && <p className={m3.supporting}>{working} still working or being graded.</p>}
+            {working > 0 && !live && <p className={m3.supporting}>{working} still working or being graded.</p>}
+            {working > 0 && live && (
+                <div className={`${m3.card} flex flex-col gap-2`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="font-medium">Waiting for their live interview ({working})</h3>
+                        <button type="button" className={m3.outlined} disabled={action.isPending}
+                            onClick={() => setInterviewFor(waiting)}>Open for all {working}</button>
+                    </div>
+                    <ul className="flex flex-col gap-2">
+                        {waiting.map((i) => (
+                            <li key={i.application_id} className="flex flex-wrap items-center gap-2">
+                                <span className="w-full min-w-0 break-words font-medium sm:w-auto sm:flex-1">{i.name}</span>
+                                {rowButton('Open interview', () => setInterviewFor([i]))}
+                                <button type="button" className={m3.outlined} aria-expanded={notesFor === i.application_id}
+                                    onClick={() => setNotesFor(notesFor === i.application_id ? null : i.application_id)}>Notes</button>
+                                {notesFor === i.application_id && <div className="w-full"><CandidateNotes applicationId={i.application_id} /></div>}
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
             <p role="status" className="text-sm font-medium empty:hidden">{message}</p>
             {action.error && !ask && <p role="alert" className={m3.error}>{action.error.message}</p>}
 

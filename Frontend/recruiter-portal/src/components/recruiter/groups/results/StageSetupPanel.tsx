@@ -10,7 +10,7 @@ import { saveGroupAssessment } from './saveAssessment';
 import { ConfirmDialog } from './ConfirmDialog';
 import type { ResultStage } from './queueRules';
 
-const OVERLAY = 'fixed inset-0 z-[60] overflow-y-auto bg-white md:pl-[96px]';
+const OVERLAY = 'fixed inset-0 z-[60] overflow-y-auto bg-white pl-20';
 
 type Open =
     | { kind: 'assessment'; data: any }
@@ -68,7 +68,7 @@ export function StageSetupPanel({ groupId, group, stage, locked, onMessage }: {
             {locked && <p className={m3.supporting}>This stage is running. Close it before changing its setup.</p>}
             {rows.map((r) => (
                 <div key={r.id} className="flex flex-wrap items-center gap-2 rounded-2xl bg-[#F3F2FA] p-4">
-                    <div className="min-w-0 flex-1">
+                    <div className="w-full min-w-0 sm:w-auto sm:flex-1">
                         <p className="font-medium break-words">{r.title}</p>
                         <p className={m3.supporting}>{r.detail}</p>
                     </div>
