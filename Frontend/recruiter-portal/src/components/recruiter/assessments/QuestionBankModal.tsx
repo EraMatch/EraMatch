@@ -136,7 +136,7 @@ export function QuestionBankModal({ questionType, onSelect, onSelectMultiple, on
         const data = await api.recruiter.getQuestionBank();
 
         // Map backend response and filter by requested questionType
-        let mappedData = (data as any[]).map(q => {
+        let mappedData = (data as any[]).filter(q => q.status === 'approved').map(q => {
           const vType = inferQuestionType(q);
           const options = Array.isArray(q.options) ? q.options : q.question_config?.options;
 
@@ -182,7 +182,7 @@ export function QuestionBankModal({ questionType, onSelect, onSelectMultiple, on
           if (q.type !== questionType) return false;
 
           if (questionType === 'essay') {
-            return hasNonEmptyText(q.rubric);
+            return hasNonEmptyText(q.rubric) || !!q.rubricYesNoChecks?.length;
           }
 
           return true;

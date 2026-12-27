@@ -26,6 +26,7 @@ celery_app = Celery(
     include=[
         "worker.tasks.video", 
         "worker.tasks.question_import", 
+        "worker.tasks.question_refactor",
         "worker.tasks.github_analysis",
         "worker.tasks.cv_ingestion",
         "worker.tasks.cv_parsing",

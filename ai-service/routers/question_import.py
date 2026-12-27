@@ -15,14 +15,16 @@ Two endpoints:
 import json
 import re
 from pathlib import Path
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 from config import settings
 
 from services.llm_client import chat_completion
+from services.question_llm import complete_json
 
 router = APIRouter()
 
+MIN_CHECKS, MAX_CHECKS = 4, 8  # what the graders accept
 QUESTION_IMPORT_MODEL = settings.OLLAMA_QUESTION_IMPORT_MODEL or settings.OLLAMA_MODEL
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts" / "question_import"
 
@@ -513,23 +515,11 @@ def _fallback_rubric_checks(question: dict) -> list[dict]:
             continue
         sentence = chunk[0].lower() + chunk[1:] if len(chunk) > 1 else chunk.lower()
         derived.append(f"Does the answer {sentence}?")
-        if len(derived) == 10:
+        if len(derived) == MAX_CHECKS:
             break
 
-    while len(derived) < 10:
-        idx = len(derived) + 1
-        derived.append(f"Does the answer satisfy rubric criterion {idx} with clear, relevant support?")
-
-    checks: list[dict] = []
-    for i in range(10):
-        checks.append(
-            {
-                "id": i + 1,
-                "check": derived[i],
-                "weight": 0.10,
-            }
-        )
-    return checks
+    # too few are left for the recruiter to complete, never padded
+    return [{"id": i, "check": text, "weight": round(1 / len(derived), 3)} for i, text in enumerate(derived, 1)]
 
 
 def _normalize_rubric_checks(payload: object, question: dict) -> list[dict]:
@@ -560,7 +550,7 @@ def _normalize_rubric_checks(payload: object, question: dict) -> list[dict]:
             }
         )
 
-    if len(normalized) != 10:
+    if not MIN_CHECKS <= len(normalized) <= MAX_CHECKS:
         return _fallback_rubric_checks(question)
 
     total = sum(c["weight"] for c in normalized)
@@ -1205,3 +1195,94 @@ async def refine_question(request: RefineQuestionRequest):
         raise HTTPException(status_code=502, detail="Model returned invalid JSON for refinement")
     except Exception as e:
         _raise_mapped_llm_error(e)
+
+
+# ─── One bank question at a time (coverage plan) ─────────────────────────────
+
+BANK_SHAPES = {
+    "mcq": {"text": "", "options": ["", "", "", ""], "correct_answer": 0, "explanation": ""},
+    "essay": {
+        "text": "",
+        "reference_answer": "",
+        "rubric": "",
+        "rubric_yes_no_checks": [{"check": "", "weight": 0.25}],
+        "max_words": 300,
+    },
+    "coding": {
+        "text": "",
+        "function_name": "",
+        "starter_code": "",
+        "test_cases": [{"input": "", "expected": "", "is_hidden": False}],
+        "reference_solution": "",
+        "constraints": [""],
+    },
+}
+
+
+class BankCell(BaseModel):
+    skill: str
+    level: str
+    type: str
+    language: str = "English"
+
+
+class BankGenerateRequest(BaseModel):
+    cell: BankCell
+    job: dict = {}
+    avoid: list[str] = []
+    note: str = ""
+    previous: dict | None = None
+
+
+class BankCriticRequest(BaseModel):
+    question: dict
+
+
+async def _bank_call(task: str, prompt: str, keys: list[str], organization_id: str | None) -> dict:
+    schema = {"type": "object", "required": keys}
+    try:
+        data = await complete_json(task, prompt, schema, organization_id)
+        missing = [k for k in keys if k not in data]
+        if missing:
+            raise ValueError(f"model left out {', '.join(missing)}")
+        return data
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"LLM failed: {exc}")
+
+
+@router.post("/bank/generate-one")
+async def bank_generate_one(
+    request: BankGenerateRequest,
+    x_organization_id: str | None = Header(default=None),
+):
+    shape = BANK_SHAPES.get(request.cell.type)
+    if not shape:
+        raise HTTPException(status_code=422, detail="unknown question type")
+    prompt = _render_prompt_template(
+        "bank_generate.md",
+        {
+            "LEVEL": request.cell.level,
+            "TYPE": request.cell.type,
+            "SKILL": request.cell.skill,
+            "LANGUAGE": request.cell.language,
+            "JOB": json.dumps(request.job, ensure_ascii=False),
+            "NOTE": request.note or "none",
+            "PREVIOUS": json.dumps(request.previous, ensure_ascii=False) if request.previous else "none",
+            "AVOID": json.dumps(request.avoid, ensure_ascii=False),
+            "SHAPE": json.dumps(shape),
+        },
+    )
+    keys = ["text"] + {"mcq": ["options", "correct_answer"], "essay": ["rubric_yes_no_checks"], "coding": ["test_cases"]}[request.cell.type]
+    return {"question": await _bank_call("question_generation", prompt, keys, x_organization_id)}
+
+
+@router.post("/bank/critic")
+async def bank_critic(
+    request: BankCriticRequest,
+    x_organization_id: str | None = Header(default=None),
+):
+    prompt = _render_prompt_template(
+        "bank_critic.md", {"QUESTION": json.dumps(request.question, ensure_ascii=False)}
+    )
+    data = await _bank_call("question_critic", prompt, ["problems"], x_organization_id)
+    return {"problems": data["problems"]}

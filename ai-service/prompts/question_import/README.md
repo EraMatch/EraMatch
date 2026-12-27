@@ -58,7 +58,7 @@ At runtime, the router replaces each token with generated content.
   - `{{CONTENT}}`
 
 7. `rubric_decomposition.md`
-- Purpose: generate exactly 10 rubric yes/no checks with weights.
+- Purpose: generate 4 to 8 rubric yes/no checks with weights.
 - Placeholders:
   - `{{QUESTION}}`
 

@@ -513,7 +513,7 @@ class RecruiterNote(BaseModel, table=True):
         sa_column=Column("note_id", PG_UUID(as_uuid=True), primary_key=True),
     )
     application_id: UUID = Field(foreign_key="candidate_applications.application_id")
-    author_id: UUID = Field(foreign_key="organization_users.user_id")
+    author_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
     content: str = Field(sa_column=Column(Text))
     tags: list | None = Field(default=None, sa_column=Column(ARRAY(String)))
     created_at: datetime = Field(default_factory=datetime.utcnow)
@@ -553,6 +553,12 @@ class QuestionBank(BaseModel, table=True):
     parent_question_id: UUID | None = Field(default=None)
     quality_score: int | None = Field(default=None)
     source: str | None = Field(default=None, max_length=50)
+    # draft | reviewed | approved, only approved ones reach assessments
+    status: str = Field(default="approved", max_length=10, sa_column_kwargs={"server_default": "approved"})
+    checks: list | None = Field(default=None, sa_column=Column(JSONB))
+    version: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
+    approved_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    approved_at: datetime | None = Field(default=None)
 
 
 class QuestionBankFavorite(BaseModel, table=True):
@@ -583,7 +589,7 @@ class QuestionImportJob(SQLModel, table=True):
         sa_column=Column("job_id", PG_UUID(as_uuid=True), primary_key=True),
     )
     organization_id: UUID = Field(foreign_key="organizations.organization_id")
-    created_by_user_id: UUID = Field(foreign_key="organization_users.user_id")
+    created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
 
     # Status lifecycle
     status: str = Field(
@@ -623,7 +629,7 @@ class GitHubAnalysisJob(SQLModel, table=True):
     )
     organization_id: UUID = Field(foreign_key="organizations.organization_id")
     candidate_id: UUID = Field(foreign_key="candidate_profiles.candidate_id")
-    created_by_user_id: UUID = Field(foreign_key="organization_users.user_id")
+    created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
 
     status: str = Field(default="pending", max_length=20)
     github_url: str | None = Field(default=None, max_length=500)
@@ -1136,7 +1142,7 @@ class RecruiterAssignmentLog(BaseModel, table=True):
     organization_id: UUID = Field(foreign_key="organizations.organization_id")
     position_id: UUID | None = Field(default=None, foreign_key="positions.position_id")
     group_id: UUID | None = Field(default=None, foreign_key="candidate_groups.group_id")
-    user_id: UUID = Field(foreign_key="organization_users.user_id")
+    user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
     action: str = Field(max_length=20)  # assigned, unassigned
     assigned_by_user_id: UUID | None = Field(
         default=None, foreign_key="organization_users.user_id"
@@ -1672,3 +1678,19 @@ class RetentionPolicy(SQLModel, table=True):
     enabled: bool = Field(default=False)
     updated_by: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
     updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class QuestionBankVersion(SQLModel, table=True):
+    """a question as it was before an edit or regenerate."""
+
+    __tablename__ = "question_bank_versions"
+
+    id: UUID = Field(
+        default_factory=uuid4,
+        sa_column=Column("version_id", PG_UUID(as_uuid=True), primary_key=True),
+    )
+    question_id: UUID = Field(foreign_key="question_bank.question_id", index=True)
+    version: int
+    snapshot: dict = Field(sa_column=Column(JSONB, nullable=False))
+    created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    created_at: datetime = Field(default_factory=datetime.utcnow)

@@ -20,6 +20,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.actor import person_id
 from app.core.exceptions import ForbiddenException, NotFoundException
 from app.models import (
     AIInterviewConfig,
@@ -208,7 +209,7 @@ def add_event(
             from_value=None if from_value is None else str(from_value),
             to_value=None if to_value is None else str(to_value),
             reason=reason,
-            actor_id=user.id if user else None,
+            actor_id=person_id(user),
             actor_type=actor or ("person" if user else "system"),
         )
     )
@@ -576,7 +577,7 @@ async def override_score(
         add_event(session, row.app, stage.stage_id, "grading_status", p.grading_status, "graded", user=user, reason=reason)
     p.human_score = value
     p.human_score_reason = reason
-    p.human_score_by = user.id
+    p.human_score_by = person_id(user)
     p.human_score_at = now()
     p.grading_status = "graded"
     p.result_origin = "human"
@@ -598,7 +599,7 @@ def _set_status(session: AsyncSession, user: User, row: Row, status: str, reason
             organization_id=row.app.organization_id,
             from_status=row.app.status,
             to_status=status,
-            triggered_by_user_id=user.id,
+            triggered_by_user_id=person_id(user),
             reason=reason,
         )
     )
@@ -650,7 +651,7 @@ async def decide(
         add_event(session, row.app, stage.stage_id, "decision", p.decision, decision, user=user, reason=reason)
         p.decision = decision
         p.decision_reason = reason
-        p.decision_by = user.id
+        p.decision_by = person_id(user)
         p.decision_at = now()
         _set_status(session, user, row, APP_STATUS[decision], reason)
         if decision != "advanced":
@@ -1025,7 +1026,7 @@ async def reject_on_archive(session: AsyncSession, user: User, app: CandidateApp
         user=user, reason=reason,
     )
     if p is not None:
-        p.decision, p.decision_reason, p.decision_by, p.decision_at = "rejected", reason, user.id, now()
+        p.decision, p.decision_reason, p.decision_by, p.decision_at = "rejected", reason, person_id(user), now()
         p.decision_sent_at = now()
     app.status = "rejected"
     session.add(app)
@@ -1165,7 +1166,9 @@ async def history(session: AsyncSession, group: CandidateGroup, application_id: 
         {
             **{k: getattr(e, k) for k in HistoryItem.model_fields if hasattr(e, k)},
             "stage": stage_type,
-            "actor_name": f"{user.first_name} {user.last_name}".strip() if user else None,
+            "actor_name": f"{user.first_name} {user.last_name}".strip()
+            if user
+            else ("Organization admin" if e.actor_type == "person" else None),
         }
         for e, user, stage_type in res.all()
     ]
@@ -1252,7 +1255,7 @@ async def create_offer(session: AsyncSession, user: User, app: CandidateApplicat
         organization_id=app.organization_id,
         position_id=app.position_id,
         status="sent",
-        created_by_user_id=user.id,
+        created_by_user_id=person_id(user),
         expires_at=now() + timedelta(days=days),
     )
     session.add(offer)
@@ -1317,7 +1320,7 @@ async def mark_hired(session: AsyncSession, user: User, group: CandidateGroup, o
             final_salary=offer.salary_offered,
             salary_currency=offer.salary_currency,
             start_date=offer.start_date,
-            hired_by_user_id=user.id,
+            hired_by_user_id=person_id(user),
         )
     )
     row_status = app.status
@@ -1328,7 +1331,7 @@ async def mark_hired(session: AsyncSession, user: User, group: CandidateGroup, o
             organization_id=app.organization_id,
             from_status=row_status,
             to_status="hired",
-            triggered_by_user_id=user.id,
+            triggered_by_user_id=person_id(user),
         )
     )
     add_event(session, app, None, "hired", row_status, "hired", user=user)

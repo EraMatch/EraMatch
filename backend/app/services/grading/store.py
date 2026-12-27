@@ -1,9 +1,11 @@
 """approved check sets. a set belongs to one organization and one question text."""
 import hashlib
+from datetime import datetime
 
 from sqlmodel import select
 
 from app.models import GradingCheckSet, OrganizationUser
+from app.services.grading.engine import validate_checks
 
 CHECKS_SCHEMA = {
     "type": "object",
@@ -83,6 +85,27 @@ async def statuses(session, organization_id, questions: list[dict]) -> list[dict
 async def approved_checks(session, organization_id, question_text: str) -> GradingCheckSet | None:
     query = versions_query(organization_id, question_text).where(GradingCheckSet.status == "approved")
     return (await session.execute(query.limit(1))).scalars().first()
+
+
+async def approve(session, organization_id, question_text: str, checks: list, approver_id) -> None:
+    """save checks as the approved version, unless they already are. the caller commits."""
+    checks = validate_checks(checks)
+    latest = (await session.execute(versions_query(organization_id, question_text).limit(1))).scalars().first()
+    if latest and latest.status == "approved" and latest.checks == checks:
+        return
+    session.add(
+        GradingCheckSet(
+            organization_id=organization_id,
+            question_hash=question_hash(question_text),
+            question_text=question_text,
+            version=latest.version + 1 if latest else 1,
+            status="approved",
+            checks=checks,
+            created_by_user_id=approver_id,
+            approved_by_user_id=approver_id,
+            approved_at=datetime.utcnow(),
+        )
+    )
 
 
 def generation_messages(question_text: str, rubric: str | None, reference: str | None) -> list[dict]:

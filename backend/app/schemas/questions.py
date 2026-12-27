@@ -1,6 +1,7 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class QuestionBankCreateRequest(BaseModel):
@@ -102,5 +103,34 @@ class QuestionBankResponseItem(BaseModel):
     importType: str | None = None
     importJobId: str | None = None
     sourceFilename: str | None = None
+    # review state
+    status: str = "approved"
+    warnings: list[dict] = []
+    version: int = 1
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PlanRequest(BaseModel):
+    position_id: UUID
+    types: list[str] = ["mcq", "essay"]
+    levels: list[str] = ["Medium"]
+    language: str = "English"
+    code_language: str = "python"
+
+
+class PlanCell(BaseModel):
+    skill: str = Field(min_length=1, max_length=100)
+    level: Literal["Easy", "Medium", "Hard"]
+    type: Literal["mcq", "essay", "coding"]
+    language: str = Field(default="English", max_length=30)
+    count: int = Field(default=1, ge=0, le=10)
+
+
+class GenerateRequest(BaseModel):
+    position_id: UUID
+    cells: list[PlanCell]
+
+
+class RegenerateRequest(BaseModel):
+    note: str = Field(default="", max_length=1000)

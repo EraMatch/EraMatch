@@ -8,6 +8,7 @@ from sqlmodel import select
 from sqlalchemy import text, bindparam
 from sqlalchemy.dialects.postgresql import UUID as pgUUID
 
+from app.core.actor import person_id
 from app.api.deps import DbSession, RecruiterUser
 from app.services import results
 from app.services import RecruiterService
@@ -818,7 +819,7 @@ async def upload_candidates_files(
         job = GitHubAnalysisJob(
             organization_id=current_user.organization_id,
             candidate_id=profile.id,
-            created_by_user_id=current_user.id,
+            created_by_user_id=person_id(current_user),
             status="pending",
             github_url=github_url,
         )
