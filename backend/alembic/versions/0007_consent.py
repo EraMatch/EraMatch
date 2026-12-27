@@ -1,15 +1,15 @@
 """consent records and retention policies
 
-Revision ID: 0006_consent
-Revises: 0002
+Revision ID: 0007
+Revises: 0006
 """
 from alembic import op
 from sqlmodel import SQLModel
 
 import app.models  # noqa: F401
 
-revision = "0006_consent"
-down_revision = "0002"
+revision = "0007"
+down_revision = "0006"
 branch_labels = None
 depends_on = None
 
