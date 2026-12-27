@@ -103,6 +103,8 @@ class FakeGitHub(Fake):
                  "commit": {"message": c["message"],
                             "author": {"name": c["author"]["name"], "email": c["author"]["email"], "date": c["date"]}}}
                 for c in commits], query), {}
+        if rest == ["issues"]:
+            return 200, _page(repo.get("issues", []), query), {}
         if rest == ["pulls"]:
             return 200, _page(repo["pulls"], query), {}
         if len(rest) == 3 and rest[0] == "pulls" and rest[2] == "reviews":
