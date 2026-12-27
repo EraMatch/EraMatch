@@ -34,6 +34,8 @@ if _BACKEND_ROOT not in sys.path:
 
 from tests.conftest import BASE_URL
 
+SERVICE_HEADERS = {"X-Service-Key": os.getenv("AI_SERVICE_KEY", "")}
+
 # ---------------------------------------------------------------------------
 # Seed data UUIDs (must match seed script)
 # ---------------------------------------------------------------------------
@@ -313,6 +315,7 @@ class TestAgentGreetsCandidate:
         transcript = make_transcript(2)  # Minimal: greeting + candidate intro
         complete_resp = recruiter_client.post(
             f"/live-interview-v2/session/{session_id}/complete",
+            headers=SERVICE_HEADERS,
             json={"transcript": transcript},
         )
         # Accept both 200 (newly completed) and 200 with already_completed
@@ -466,6 +469,7 @@ class TestAgentHandlesCandidateSilence:
 
         complete_resp = candidate4_client.post(
             f"/live-interview-v2/session/{session_id}/complete",
+            headers=SERVICE_HEADERS,
             json={"transcript": silent_transcript},
         )
         # The endpoint should accept this — it represents a candidate who
@@ -596,6 +600,7 @@ class TestAgentSavesTranscriptOnEnd:
 
         complete_resp = candidate4_client.post(
             f"/live-interview-v2/session/{session_id}/complete",
+            headers=SERVICE_HEADERS,
             json={"transcript": transcript},
         )
         assert complete_resp.status_code == 200, (
@@ -649,6 +654,7 @@ class TestSessionCompletesAfterAgentExit:
         transcript = make_transcript(12)
         complete_resp = candidate4_client.post(
             f"/live-interview-v2/session/{session_id}/complete",
+            headers=SERVICE_HEADERS,
             json={"transcript": transcript},
         )
         assert complete_resp.status_code == 200, (
@@ -690,6 +696,7 @@ class TestSessionCompletesAfterAgentExit:
         transcript = make_transcript(12)
         complete_resp = candidate4_client.post(
             f"/live-interview-v2/session/{session_id}/complete",
+            headers=SERVICE_HEADERS,
             json={"transcript": transcript},
         )
         assert complete_resp.status_code == 200
@@ -749,6 +756,7 @@ class TestEvaluationMatchesSession:
         transcript = make_transcript(12)
         complete_resp = candidate4_client.post(
             f"/live-interview-v2/session/{session_id}/complete",
+            headers=SERVICE_HEADERS,
             json={"transcript": transcript},
         )
         assert complete_resp.status_code == 200

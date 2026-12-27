@@ -3,6 +3,7 @@ from typing import List, Optional
 from uuid import UUID
 
 from app.api.deps import DbSession, CurrentUser, CurrentCandidate
+from app.core.ai_service import verify_service_key
 from app.schemas.live_interview_v2 import (
     RubricCreate, RubricUpdate, RubricResponse, RubricDimension,
     BankCreate, BankUpdate, BankResponse,
@@ -314,7 +315,11 @@ class SessionCompleteOut(PydanticBaseModel):
     transcript_turns: Optional[int] = None
 
 
-@router.post("/session/{session_id}/complete", response_model=SessionCompleteOut)
+@router.post(
+    "/session/{session_id}/complete",
+    response_model=SessionCompleteOut,
+    dependencies=[Depends(verify_service_key)],
+)
 async def complete_session(
     session_id: UUID,
     payload: SessionCompleteIn,
@@ -326,9 +331,8 @@ async def complete_session(
     Saves the transcript, transitions state to 'completed', and
     enqueues the Judge Agent pipeline as a background task.
 
-    This endpoint is NOT protected by candidate/recruiter auth because it is
-    called server-to-server from the LiveKit worker. The session_id in the URL
-    serves as a capability token (it's a UUID only the agent knows).
+    Called server-to-server, so it takes the shared service key instead of a
+    user token. The candidate also knows the session_id, so it proves nothing.
     """
     return await complete_session_service(
         db=db,
