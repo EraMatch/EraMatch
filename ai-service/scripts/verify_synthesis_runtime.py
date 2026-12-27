@@ -19,6 +19,7 @@ import requests
 def verify_synthesis(ai_service_url: str, github_url: str, jd_text: str, github_token: str = "") -> dict:
     resp = requests.post(
         f"{ai_service_url.rstrip('/')}/github-analysis/analyze",
+        headers={"X-Service-Key": os.environ["AI_SERVICE_KEY"]},
         json={
             "github_url": github_url,
             "jd_text": jd_text,
