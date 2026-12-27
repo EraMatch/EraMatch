@@ -11,7 +11,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlmodel import select
 
-from app.api.deps import DbSession, CurrentUser
+from app.api.deps import DbSession, CurrentUser, RecruiterUser
+from app.core.ai_service import ai_service_headers
 from app.services import CandidateService
 from app.models import CandidateProfile, CandidateApplication, Position, CVAnalysis, GitHubAnalysis, GitHubAnalysisJob, GroupStageConfig
 from app.schemas import (
@@ -593,7 +594,7 @@ async def search_candidates(
                 async with _httpx.AsyncClient(timeout=30) as client:
                     resp = await client.post(
                         f"{_settings.AI_SERVICE_URL.rstrip('/')}/llm/embed",
-                        headers={"Content-Type": "application/json"},
+                        headers=ai_service_headers(),
                         json={"input": [body.query]},
                     )
                     resp.raise_for_status()
@@ -711,7 +712,7 @@ async def backfill_embeddings(
             async with _httpx.AsyncClient(timeout=30) as client:
                 resp = await client.post(
                     f"{_settings.AI_SERVICE_URL.rstrip('/')}/llm/embed",
-                    headers={"Content-Type": "application/json"},
+                    headers=ai_service_headers(),
                     json={"input": [profile_text]},
                 )
                 resp.raise_for_status()
@@ -740,3 +741,65 @@ async def backfill_embeddings(
     return BackfillEmbeddingsResponse(
         total=total, succeeded=succeeded, failed=failed, skipped=skipped
     )
+
+
+# =============================================================================
+# AI RANKING (forwarded to the AI service)
+# =============================================================================
+
+MAX_RANK_CANDIDATES = 500
+
+
+class RankCandidate(BaseModel):
+    id: str
+    name: str
+    skills: list[str] = Field(default_factory=list)
+    experience: float = 0
+    titles: list[str] = Field(default_factory=list)
+    companies: list[str] = Field(default_factory=list)
+    degrees: list[str] = Field(default_factory=list)
+    universities: list[str] = Field(default_factory=list)
+    location: str = ""
+
+
+class RankByQueryRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    candidates: list[RankCandidate] = Field(max_length=MAX_RANK_CANDIDATES)
+
+
+class RankByJobRequest(BaseModel):
+    job_title: str
+    job_description: str
+    required_skills: list[str] = Field(default_factory=list)
+    experience_level: str | None = None
+    years_of_experience: int | None = None
+    candidates: list[RankCandidate] = Field(max_length=MAX_RANK_CANDIDATES)
+
+
+async def _forward_ranking(path: str, body: BaseModel) -> dict:
+    import httpx
+    from app.core.config import settings
+
+    try:
+        async with httpx.AsyncClient(timeout=120) as client:
+            resp = await client.post(
+                f"{settings.AI_SERVICE_URL.rstrip('/')}{path}",
+                headers=ai_service_headers(),
+                json=body.model_dump(),
+            )
+            resp.raise_for_status()
+            return resp.json()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="AI ranking is unavailable") from exc
+
+
+@router.post("/rank/query")
+async def rank_by_query(body: RankByQueryRequest, current_user: RecruiterUser):
+    """Rank candidates against a recruiter's free-text query."""
+    return await _forward_ranking("/llm/smart-rank", body)
+
+
+@router.post("/rank/job")
+async def rank_by_job(body: RankByJobRequest, current_user: RecruiterUser):
+    """Rank candidates against a job description."""
+    return await _forward_ranking("/llm/jd-rank", body)

@@ -1,5 +1,6 @@
 import { API_URL } from './client';
 import { queryClient } from '../lib/queryClient';
+import { clearProctoringToken } from './ai-service';
 
 function clearCandidateCache() {
     queryClient.clear();
@@ -29,6 +30,7 @@ export const authService = {
         const prevOwner = localStorage.getItem('eramatch-candidate-cache-owner')
         if (!prevOwner || prevOwner !== newUserId) clearCandidateCache();
         localStorage.setItem('eramatch-candidate-cache-owner', newUserId)
+        clearProctoringToken();
         localStorage.setItem('access_token', data.access_token);
         if (data.refresh_token) {
             localStorage.setItem('refresh_token', data.refresh_token);
@@ -37,6 +39,7 @@ export const authService = {
     },
     getToken: () => localStorage.getItem('access_token'),
     logout: () => {
+        clearProctoringToken();
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
     },

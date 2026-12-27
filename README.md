@@ -116,7 +116,14 @@ brew services start redis           # macOS
 sudo systemctl start redis-server   # Linux
 ```
 
-### 3. Launch Services
+### 3. Set the service key
+The backend, workers and AI service authenticate to each other with one shared key.
+Set the same value in `backend/.env` and `ai-service/.env`:
+```bash
+openssl rand -hex 32               # AI_SERVICE_KEY=<output>
+```
+
+### 4. Launch Services
 From the `EraMatch/` root directory:
 ```bash
 # Start all 5 services with log streaming

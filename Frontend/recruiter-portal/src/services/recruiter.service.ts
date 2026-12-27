@@ -1060,4 +1060,10 @@ export const recruiterService = {
             '/candidates/search',
             { method: 'POST', body: JSON.stringify(payload) }
         ),
+
+    rankByQuery: async (payload: unknown, signal?: AbortSignal) =>
+        fetchAPI<any>('/candidates/rank/query', { method: 'POST', body: JSON.stringify(payload), signal }),
+
+    rankByJob: async (payload: unknown, signal?: AbortSignal) =>
+        fetchAPI<any>('/candidates/rank/job', { method: 'POST', body: JSON.stringify(payload), signal }),
 };

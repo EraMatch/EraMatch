@@ -15,6 +15,7 @@ from pathlib import Path
 from uuid import UUID
 
 from worker.celery_app import celery_app
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 
 
@@ -131,6 +132,7 @@ def process_video_logic(
         with httpx.Client(timeout=300.0) as client:
             transcribe_response = client.post(
                 f"{AI_SERVICE_URL}/transcribe/",
+                headers=ai_service_headers(),
                 json={"audio_url": video_url, "language": "en"},
             )
             
@@ -172,6 +174,7 @@ def process_video_logic(
         with httpx.Client(timeout=120.0) as client:
             evaluate_response = client.post(
                 f"{AI_SERVICE_URL}/llm/evaluate",
+                headers=ai_service_headers(),
                 json=eval_payload,
             )
 
@@ -199,6 +202,7 @@ def process_video_logic(
             with httpx.Client(timeout=180.0) as client:
                 behavioral_response = client.post(
                     f"{AI_SERVICE_URL}/behavioral/analyze",
+                    headers=ai_service_headers(),
                     json={"video_url": video_url},
                 )
                 if behavioral_response.status_code == 200:

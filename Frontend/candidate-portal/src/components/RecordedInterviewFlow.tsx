@@ -9,8 +9,8 @@ import { captureVideoFrameBase64, toWaveformPayload } from '../utils/proctoringP
 import { queryKeys } from '../lib/queryKeys';
 import { useFullscreenGuard } from '../hooks/useFullscreenGuard';
 import { FullscreenCountdownOverlay } from './FullscreenCountdownOverlay';
+import { postProctoring } from '@/services/ai-service';
 
-const AI_SERVICE_BASE_URL = (import.meta as any).env?.VITE_AI_SERVICE_URL || 'http://localhost:8001';
 const ENABLE_BIOMETRIC_BETA = ((import.meta as any).env?.VITE_ENABLE_BIOMETRIC_BETA ?? 'true') !== 'false';
 const BIOMETRIC_SAMPLE_INTERVAL_MS = Number((import.meta as any).env?.VITE_BIOMETRIC_SAMPLE_INTERVAL_MS || 2000);
 const BIOMETRIC_ANALYSIS_INTERVAL_MS = Number((import.meta as any).env?.VITE_BIOMETRIC_ANALYSIS_INTERVAL_MS || 20000);
@@ -278,11 +278,7 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
     payload: Record<string, unknown>,
   ): Promise<ProctoringSignalResult | null> => {
     try {
-      const response = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/${signal}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const response = await postProctoring(signal, payload);
       if (!response.ok) {
         const errorPayload = await response.json().catch(() => null);
         if (response.status === 422 && errorPayload?.detail?.proof) {
@@ -906,11 +902,7 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
     setFaceCaptureDone(true);
 
     try {
-      const res = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/extract-face-encoding`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ frame_b64: dataUrl.split(',')[1], session_id: null }),
-      });
+      const res = await postProctoring('extract-face-encoding', { frame_b64: dataUrl.split(',')[1], session_id: null });
       if (res.ok) {
         const { encoding } = await res.json();
         if (Array.isArray(encoding) && encoding.length > 0) {

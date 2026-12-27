@@ -5,6 +5,7 @@ import { Video, Mic, CheckCircle2, AlertCircle, Play, Loader2, Sparkles, Setting
 import { Logo } from './ui/Logo';
 import { api } from '../services/api';
 import { LiveInterviewRoom } from './live-interview-v2/LiveInterviewRoom';
+import { postProctoring } from '@/services/ai-service';
 
 interface LiveInterviewFlowProps {
     onSignOut: () => void;
@@ -144,12 +145,7 @@ export function LiveInterviewFlow({ onSignOut, onExit, onCompletion }: LiveInter
         setFaceCaptureDone(true);
 
         try {
-            const AI_SERVICE_URL = (import.meta as any).env?.VITE_AI_SERVICE_URL || 'http://localhost:8001';
-            const res = await fetch(`${AI_SERVICE_URL}/proctoring/extract-face-encoding`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ frame_b64: dataUrl.split(',')[1], session_id: null }),
-            });
+            const res = await postProctoring('extract-face-encoding', { frame_b64: dataUrl.split(',')[1], session_id: null });
             if (res.ok) {
                 const { encoding } = await res.json();
                 if (Array.isArray(encoding) && encoding.length > 0) {

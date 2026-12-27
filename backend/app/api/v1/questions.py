@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from app.api.deps import DbSession, RecruiterUser
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 from app.schemas.questions import QuestionBankCreateRequest, QuestionBankResponseItem
 from app.services.questions import QuestionService
@@ -1023,7 +1024,7 @@ async def refine_import_question(
 
     try:
         async with httpx.AsyncClient(timeout=90.0) as client:
-            resp = await client.post(f"{settings.AI_SERVICE_URL}/question-import/refine-question", json=ai_payload)
+            resp = await client.post(f"{settings.AI_SERVICE_URL}/question-import/refine-question", json=ai_payload, headers=ai_service_headers())
         if resp.status_code >= 400:
             try:
                 detail = resp.json().get("detail")
