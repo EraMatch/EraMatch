@@ -19,6 +19,17 @@ class Settings(BaseSettings):
     SERVICE_NAME: str = "eramatch-ai-service"
     DEBUG: bool = True
 
+    # Shared with the backend and workers. Required: see service_auth.py
+    AI_SERVICE_KEY: str = ""
+
+    # Browser origins allowed to call this service (JSON list in .env)
+    CORS_ORIGINS: list[str] = [
+        "http://localhost:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:5174",
+    ]
+
     # Celery
     CELERY_BROKER_URL: str = "redis://localhost:6379/1"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/1"

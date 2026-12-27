@@ -31,7 +31,8 @@ def main() -> int:
         print(f"SMOKE_IMPORT_FAILED: {exc}")
         return 2
 
-    route_paths = {route.path for route in app.routes}
+    # newer fastapi nests included routers, the schema always lists full paths
+    route_paths = set(app.openapi()["paths"])
     required = {
         "/health",
         "/metrics",

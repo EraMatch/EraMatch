@@ -418,7 +418,7 @@ async def interviewer_session(ctx: agents.JobContext):
                     resp = await client.post(
                         endpoint,
                         json={"transcript": transcript},
-                        headers={"Content-Type": "application/json"},
+                        headers={"X-Service-Key": os.environ["AI_SERVICE_KEY"]},
                     )
                     resp.raise_for_status()
                     logger.info(
@@ -473,4 +473,7 @@ async def interviewer_session(ctx: agents.JobContext):
 
 
 if __name__ == "__main__":
+    # Without the key, finished interviews could not be saved to the backend.
+    if not os.environ.get("AI_SERVICE_KEY"):
+        raise SystemExit("AI_SERVICE_KEY is not set (see .env.example)")
     agents.cli.run_app(server)

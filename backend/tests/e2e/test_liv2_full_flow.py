@@ -28,6 +28,8 @@ import uuid
 import httpx
 import pytest
 
+SERVICE_HEADERS = {"X-Service-Key": os.getenv("AI_SERVICE_KEY", "")}
+
 # ---------------------------------------------------------------------------
 # Make the parent conftest importable
 # ---------------------------------------------------------------------------
@@ -555,6 +557,7 @@ class TestLiV2FullFlow:
 
         resp = raw_client.post(
             f"/live-interview-v2/session/{session_id}/complete",
+            headers=SERVICE_HEADERS,
             json={"transcript": SAMPLE_TRANSCRIPT},
         )
         assert resp.status_code == 200, (

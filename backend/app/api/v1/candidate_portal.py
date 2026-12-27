@@ -9,6 +9,7 @@ from fastapi import APIRouter
 from sqlmodel import select
 
 from app.api.deps import DbSession, CurrentCandidate
+from app.core.ai_service import PROCTORING_TOKEN_TTL_SECONDS, create_proctoring_token
 from app.services import CandidateAuthService
 from app.schemas import (
     CandidateLoginRequest,
@@ -61,6 +62,17 @@ async def get_candidate_me(candidate: CurrentCandidate):
     Get current authenticated candidate profile.
     """
     return candidate
+
+
+@router.post("/proctoring-token")
+async def issue_proctoring_token(candidate: CurrentCandidate):
+    """
+    Issue a short-lived token for the AI service proctoring endpoints.
+    """
+    return {
+        "token": create_proctoring_token(candidate.id),
+        "expires_in": PROCTORING_TOKEN_TTL_SECONDS,
+    }
 
 
 # =============================================================================

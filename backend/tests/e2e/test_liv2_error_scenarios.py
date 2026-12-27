@@ -34,6 +34,8 @@ from tests.live_interview_v2.fixtures import (
     make_transcript,
 )
 
+SERVICE_HEADERS = {"X-Service-Key": os.getenv("AI_SERVICE_KEY", "")}
+
 # ---------------------------------------------------------------------------
 # Seed data UUIDs (must match seed script)
 # ---------------------------------------------------------------------------
@@ -254,6 +256,7 @@ class TestSessionErrorScenarios:
         # First complete
         first_resp = raw_client.post(
             f"/live-interview-v2/session/{session_id}/complete",
+            headers=SERVICE_HEADERS,
             json={"transcript": transcript},
         )
         assert first_resp.status_code == 200, (
@@ -263,6 +266,7 @@ class TestSessionErrorScenarios:
         # Second complete — should be idempotent
         second_resp = raw_client.post(
             f"/live-interview-v2/session/{session_id}/complete",
+            headers=SERVICE_HEADERS,
             json={"transcript": transcript},
         )
         assert second_resp.status_code == 200, (
@@ -279,6 +283,7 @@ class TestSessionErrorScenarios:
         fake_session_id = str(uuid.uuid4())
         resp = raw_client.post(
             f"/live-interview-v2/session/{fake_session_id}/complete",
+            headers=SERVICE_HEADERS,
             json={"transcript": make_transcript(12)},
         )
         # The session doesn't exist, so either 400 or 404 is expected

@@ -37,6 +37,7 @@ from sqlalchemy import text, bindparam
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import UUID as pgUUID, JSONB
 from app.api.deps import CurrentCandidate, DbSession
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 from app.core.integrity_metrics import integrity_metrics
 from app.db.session import async_session_factory
@@ -2905,6 +2906,7 @@ async def auto_grade_answers(session_id: UUID, db_session):
                             # ── G-eval path: per-criterion scoring with evidence quotes ──
                             resp = await client.post(
                                 f"{settings.AI_SERVICE_URL}/evaluate/grade-essay-v2",
+                                headers=ai_service_headers(),
                                 json={
                                     "question_text": q_text,
                                     "essay_response": essay_text,
@@ -2938,6 +2940,7 @@ async def auto_grade_answers(session_id: UUID, db_session):
                             # ── Legacy path: plain rubric text ─────────────────────────
                             resp = await client.post(
                                 f"{settings.AI_SERVICE_URL}/evaluate/grade-essay",
+                                headers=ai_service_headers(),
                                 json={
                                     "question_text": q_text,
                                     "essay_response": essay_text,

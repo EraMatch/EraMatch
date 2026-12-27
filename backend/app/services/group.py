@@ -1503,6 +1503,8 @@ class GroupService:
         """Sends offer emails sequentially using the provided body and subject."""
         from app.services.email import EmailService
 
+        await self._get_group(group_id)
+
         if not application_ids:
             return
 
@@ -2296,6 +2298,8 @@ class GroupService:
 
     async def delete_interview(self, group_id: UUID, interview_id: UUID) -> dict:
         """Removes interview ID from stage config and soft-deletes the config itself."""
+        await self._get_group(group_id)
+
         # Handle LiV2Rubric (live_ai_v2) — rubric ID is used as the interview ID in groupInterviews
         rubric_res = await self.session.execute(
             select(LiV2Rubric).where(
@@ -3460,6 +3464,8 @@ class GroupService:
         reason: str | None = None,
     ) -> None:
         """Progress, reject, or hold candidates in bulk."""
+        await self._get_group(group_id)
+
         if not application_ids:
             return
 
@@ -3657,6 +3663,8 @@ class GroupService:
         """Returns a dry-run preview of bulk_progress without committing changes."""
         from app.schemas.group import BulkProgressPreview, BulkProgressPreviewCandidate
 
+        await self._get_group(group_id)
+
         if action not in ("progress", "passed"):
             return {"selected_count": len(application_ids), "auto_hold_count": 0, "auto_hold_candidates": []}
 
@@ -3731,6 +3739,8 @@ class GroupService:
     ) -> None:
         """Reject or reactivate candidates currently on hold in a group."""
         from app.schemas.group import HoldResolveAction
+
+        await self._get_group(group_id)
 
         # Find the currently active stage (needed for reactivation)
         active_stage_res = await self.session.execute(
@@ -3828,6 +3838,8 @@ class GroupService:
 
     async def reset_stages(self, group_id: UUID) -> dict:
         """DEV ONLY — resets all stage progress for a group back to initial state."""
+        await self._get_group(group_id)
+
         # Reset stage configs
         stages_res = await self.session.execute(
             select(GroupStageConfig).where(GroupStageConfig.group_id == group_id)
@@ -3966,6 +3978,8 @@ class GroupService:
     ) -> ActivityLogResponse:
         """Return chronological activity log for the group by merging system_logs,
         recruiter_assignment_logs and pipeline_transitions."""
+
+        await self._get_group(group_id)
 
         gid_str = str(group_id)
 

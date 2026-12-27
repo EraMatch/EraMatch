@@ -12,6 +12,7 @@ from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.router import router as api_v1_router
+from app.core.ai_service import get_service_key
 from app.core.config import settings
 from app.core.integrity_metrics import integrity_metrics
 from app.db.session import init_db
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI):
     """Application lifespan events."""
     # Startup
     logger.info(f"Starting {settings.PROJECT_NAME}...")
+    get_service_key()
     await init_db()
     yield
     # Shutdown

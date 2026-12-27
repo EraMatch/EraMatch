@@ -18,6 +18,7 @@ from pathlib import Path
 import psycopg2
 import requests
 
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 from worker.celery_app import celery_app
 
@@ -279,6 +280,7 @@ def run_github_analysis(
         log_debug("github_analysis_request_started", {"job_id": job_id, "candidate_id": candidate_id, "github_url": github_url})
         resp = requests.post(
             f"{AI_SERVICE_URL}/github-analysis/analyze",
+            headers=ai_service_headers(),
             json={
                 "github_url": github_url,
                 "jd_text": jd_text,

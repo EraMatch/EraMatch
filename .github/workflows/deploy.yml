@@ -18,6 +18,9 @@ jobs:
           git fetch origin dev-release-2.0
           git reset --hard origin/dev-release-2.0
           
+          # Update the database first; a failure stops the deploy here
+          (cd backend && uv run python -m app.db.migrations upgrade)
+
           # Restart services
           ./start.sh stop || true
           mkdir -p .logs
