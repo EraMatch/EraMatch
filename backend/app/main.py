@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.router import router as api_v1_router
 from app.core.ai_service import get_service_key
-from app.core.config import settings
+from app.core.config import check_required_settings, settings
 from app.core.integrity_metrics import integrity_metrics
 from app.db.session import init_db
 
@@ -35,6 +35,7 @@ async def lifespan(app: FastAPI):
     """Application lifespan events."""
     # Startup
     logger.info(f"Starting {settings.PROJECT_NAME}...")
+    check_required_settings(settings)
     get_service_key()
     await init_db()
     yield
@@ -70,7 +71,9 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         exc.status_code,
         exc.detail,
     )
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    return JSONResponse(
+        status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers
+    )
 
 
 @app.exception_handler(RequestValidationError)

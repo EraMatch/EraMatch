@@ -31,11 +31,7 @@ class EmailService:
         """Core function to send an email."""
         if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
             logger.warning(f"SMTP not fully configured. Simulating email to {email_to} with subject '{subject}'")
-            logger.info("\n" + "="*50)
-            logger.info(f"EMAIL SENT TO: {email_to}")
-            logger.info(f"SUBJECT: {subject}")
-            logger.info(f"BODY:\n{html_content}")
-            logger.info("="*50 + "\n")
+            # the body can hold passwords and reset links, so it is never logged
             return
             
         message = MessageSchema(

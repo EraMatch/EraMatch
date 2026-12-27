@@ -1497,3 +1497,15 @@ class DriveIngestionSchedule(SQLModel, table=True):
 
 # Alias for OrganizationUser to maintain compatibility with existing code
 User = OrganizationUser
+
+
+class LoginAttempt(SQLModel, table=True):
+    """One password attempt that has not succeeded."""
+
+    __tablename__ = "login_attempts"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    kind: str = Field(max_length=20)
+    name: str = Field(max_length=255, index=True)
+    ip: str = Field(default="", max_length=64)
+    created_at: datetime = Field(default_factory=datetime.utcnow)

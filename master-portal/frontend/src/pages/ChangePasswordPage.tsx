@@ -19,8 +19,8 @@ export default function ChangePasswordPage() {
       setMessage({ type: 'error', text: 'New passwords do not match' });
       return;
     }
-    if (form.new_password.length < 4) {
-      setMessage({ type: 'error', text: 'New password must be at least 4 characters' });
+    if (form.new_password.length < 12) {
+      setMessage({ type: 'error', text: 'New password must be at least 12 characters' });
       return;
     }
     setLoading(true);

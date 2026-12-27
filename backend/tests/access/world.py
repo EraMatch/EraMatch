@@ -22,7 +22,7 @@ def make_org(db):
     tag = uuid.uuid4().hex[:8]
     org = m.Organization(
         organization_name=f"org {tag}",
-        admin_email=f"admin-{tag}@example.test",
+        admin_email=f"admin-{tag}@example.com",
         admin_password_hash=hash_password(PASSWORD),
     )
     db.add(org)
@@ -32,7 +32,7 @@ def make_org(db):
     for role in ("hr", "technical"):
         users[role] = m.OrganizationUser(
             organization_id=org.id,
-            email=f"{role}-{tag}@example.test",
+            email=f"{role}-{tag}@example.com",
             password_hash=hash_password(PASSWORD),
             first_name=role,
             last_name=tag,
@@ -53,7 +53,7 @@ def make_org(db):
     )
     candidate = m.CandidateProfile(
         organization_id=org.id,
-        email=f"candidate-{tag}@example.test",
+        email=f"candidate-{tag}@example.com",
         full_name=f"Candidate {tag}",
         username=f"candidate-{tag}",
         password_hash=hash_password(PASSWORD),

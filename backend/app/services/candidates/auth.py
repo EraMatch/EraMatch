@@ -12,13 +12,18 @@ from app.core.security import verify_password, create_access_token, create_refre
 from app.core.exceptions import UnauthorizedException, NotFoundException
 from app.models import CandidateProfile
 from app.schemas import TokenResponse
+from app.services.login_limits import login_guard
 
 
 class CandidateAuthService:    
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def login(self, username: str, password: str) -> TokenResponse:
+    async def login(self, username: str, password: str, ip: str | None = None) -> TokenResponse:
+        async with login_guard(self.session, "candidate", username, ip):
+            return await self._login(username, password)
+
+    async def _login(self, username: str, password: str) -> TokenResponse:
         """
         Authenticate candidate by username or email and return JWT tokens.
         """
@@ -40,7 +45,9 @@ class CandidateAuthService:
             subject=str(candidate.id),
             extra_data={"user_type": "candidate", "org_id": str(candidate.organization_id)}
         )
-        refresh_token = create_refresh_token(subject=str(candidate.id))
+        refresh_token = create_refresh_token(
+            subject=str(candidate.id), extra_data={"user_type": "candidate"}
+        )
         
         return TokenResponse(
             access_token=access_token,
@@ -51,7 +58,7 @@ class CandidateAuthService:
         """Refresh access token using refresh token."""
         payload = decode_token(refresh_token)
         
-        if not payload or payload.get("type") != "refresh":
+        if not payload or payload.get("type") != "refresh" or payload.get("user_type") != "candidate":
             raise UnauthorizedException("Invalid refresh token")
         
         candidate_id = payload.get("sub")
@@ -64,7 +71,9 @@ class CandidateAuthService:
             subject=str(candidate.id),
             extra_data={"user_type": "candidate", "org_id": str(candidate.organization_id)}
         )
-        new_refresh_token = create_refresh_token(subject=str(candidate.id))
+        new_refresh_token = create_refresh_token(
+            subject=str(candidate.id), extra_data={"user_type": "candidate"}
+        )
         
         return TokenResponse(
             access_token=access_token,

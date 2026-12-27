@@ -5,7 +5,7 @@ Endpoints for candidate login, dashboard, and assessments.
 These are used by the candidate-portal frontend.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from sqlmodel import select
 
 from app.api.deps import DbSession, CurrentCandidate
@@ -37,14 +37,14 @@ router = APIRouter(prefix="/candidate", tags=["Candidate Portal"])
 
 
 @router.post("/login", response_model=TokenResponse)
-async def candidate_login(data: CandidateLoginRequest, session: DbSession):
+async def candidate_login(data: CandidateLoginRequest, session: DbSession, request: Request):
     """
     Candidate login with username and password.
     
     Returns access and refresh tokens.
     """
     service = CandidateAuthService(session)
-    return await service.login(data.username, data.password)
+    return await service.login(data.username, data.password, request.client.host)
 
 
 @router.post("/refresh", response_model=TokenResponse)

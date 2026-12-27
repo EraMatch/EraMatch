@@ -8,19 +8,30 @@ from app.models import User, Organization, OrganizationUser
 from app.schemas import TokenResponse, AdminLoginResponse, AdminLoginResponseUser, ForgotPasswordRequest, ResetPasswordRequest
 from app.core.config import settings
 import asyncio
+import hashlib
 import logging
 from datetime import timedelta, datetime
 from fastapi import HTTPException
 from app.services.email import EmailService
+from app.services.login_limits import login_guard
 
 logger = logging.getLogger(__name__)
+
+
+def _password_mark(password_hash: str) -> str:
+    """Ties a reset link to the password it replaces, so it works once."""
+    return hashlib.sha256((password_hash or "").encode()).hexdigest()[:16]
 
 
 class AuthService:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def admin_login(self, email: str, password: str) -> AdminLoginResponse:
+    async def admin_login(self, email: str, password: str, ip: str | None = None) -> AdminLoginResponse:
+        async with login_guard(self.session, "admin", email, ip):
+            return await self._admin_login(email, password)
+
+    async def _admin_login(self, email: str, password: str) -> AdminLoginResponse:
         """
         Authenticate organization admin and return token + user info.
         Uses direct DB connection.
@@ -68,7 +79,13 @@ class AuthService:
             )
         )
 
-    async def organization_user_login(self, email: str, password: str) -> AdminLoginResponse:
+    async def organization_user_login(
+        self, email: str, password: str, ip: str | None = None
+    ) -> AdminLoginResponse:
+        async with login_guard(self.session, "recruiter", email, ip):
+            return await self._organization_user_login(email, password)
+
+    async def _organization_user_login(self, email: str, password: str) -> AdminLoginResponse:
         """
         Authenticate organization user (HR/Technical recruiter) and return token + user info.
         Uses OrganizationUser model with email and password_hash.
@@ -145,17 +162,17 @@ class AuthService:
         token = create_access_token(
             subject=org_id, 
             expires_delta=timedelta(minutes=15),
-            extra_data={"role": "admin", "type": "password_reset"}
+            extra_data={
+                "role": "admin",
+                "type": "password_reset",
+                "pwf": _password_mark(org.admin_password_hash),
+            }
         )
 
         # 3. "Send" Email
         reset_link = f"{settings.RECRUITER_URL}/admin/reset-password?token={token}"
         
-        logger.info("\n" + "="*50)
-        logger.info(f"PASSWORD RESET REQUEST FOR: {email}")
-        logger.info(f"RESET LINK: {reset_link}")
-        logger.info("="*50 + "\n")
-        
+
         # Send Real Email
         try:
             await EmailService.send_password_reset_email(
@@ -175,7 +192,7 @@ class AuthService:
         # 1. Decode and verify token
         try:
             payload = decode_token(token)
-            if payload.get("type") != "password_reset":
+            if payload.get("type") != "password_reset" or payload.get("role") != "admin":
                 raise UnauthorizedException("Invalid reset token type")
             org_id_str = payload.get("sub")
             org_id = UUID(org_id_str)
@@ -195,12 +212,16 @@ class AuthService:
             
             if not org:
                 raise UnauthorizedException("Organization not found")
+            if payload.get("pwf") != _password_mark(org.admin_password_hash):
+                raise UnauthorizedException("Reset link already used")
 
             # Update password
             org.admin_password_hash = new_hash
             self.session.add(org)
             await self.session.commit()
             
+        except UnauthorizedException:
+            raise
         except Exception as e:
             logger.error(f"Error resetting password: {e}")
             await self.session.rollback()
@@ -229,17 +250,17 @@ class AuthService:
         token = create_access_token(
             subject=user_id, 
             expires_delta=timedelta(minutes=15),
-            extra_data={"role": user.role, "type": "password_reset"}
+            extra_data={
+                "role": user.role,
+                "type": "password_reset",
+                "pwf": _password_mark(user.password_hash),
+            }
         )
 
         # 3. "Send" Email
         reset_link = f"{settings.RECRUITER_URL}/recruiter/reset-password?token={token}"
         
-        logger.info("\n" + "="*50)
-        logger.info(f"PASSWORD RESET REQUEST FOR ORGANIZATION USER: {email}")
-        logger.info(f"RESET LINK: {reset_link}")
-        logger.info("="*50 + "\n")
-        
+
         # Send Real Email
         try:
             await EmailService.send_password_reset_email(
@@ -259,7 +280,7 @@ class AuthService:
         # 1. Decode and verify token
         try:
             payload = decode_token(token)
-            if payload.get("type") != "password_reset":
+            if payload.get("type") != "password_reset" or payload.get("role") == "admin":
                 raise UnauthorizedException("Invalid reset token type")
             user_id_str = payload.get("sub")
             user_id = UUID(user_id_str)
@@ -279,12 +300,16 @@ class AuthService:
             
             if not user:
                 raise UnauthorizedException("User not found")
+            if payload.get("pwf") != _password_mark(user.password_hash):
+                raise UnauthorizedException("Reset link already used")
 
             # Update password
             user.password_hash = new_hash
             self.session.add(user)
             await self.session.commit()
             
+        except UnauthorizedException:
+            raise
         except Exception as e:
             logger.error(f"Error resetting organization user password: {e}")
             await self.session.rollback()
@@ -354,13 +379,15 @@ class AuthService:
         Refresh tokens using a valid refresh token.
         """
         payload = decode_token(refresh_token)
-        if not payload or payload.get("type") != "refresh":
+        if not payload or payload.get("type") != "refresh" or not payload.get("role"):
             raise UnauthorizedException("Invalid or expired refresh token")
             
         user_id = payload.get("sub")
         if not user_id:
             raise UnauthorizedException("Invalid token payload")
             
+        await self._load_account(payload)  # the account must still be usable
+
         # Extract metadata to preserve it in new tokens
         # Filter out JWT reserved claims
         extra_data = {k: v for k, v in payload.items() if k not in ["sub", "exp", "iat", "nbf", "jti", "type"]}
@@ -396,60 +423,45 @@ class AuthService:
         return True
 
     async def get_current_user(self, token: str) -> User:
-        """Get current user from token."""
-        try:
-            payload = decode_token(token)
-            if not payload:
-                raise UnauthorizedException("Invalid token")
-            user_id = payload.get("sub")
-            role = payload.get("role")
-            
-            if not user_id:
-                raise UnauthorizedException("Invalid token: no subject")
-                
-            if role == "admin":
-                # Handle Admin (Organization) login
-                try:
-                    query = select(Organization).where(Organization.id == UUID(user_id))
-                    result = await self.session.execute(query)
-                    org_data = result.scalar_one_or_none()
-                except Exception as e:
-                    logger.error(f"DB error fetching current admin: {e}")
-                    raise UnauthorizedException("Organization not found")
+        """Get current user from an access token."""
+        payload = decode_token(token)
+        if not payload or payload.get("type") != "access" or not payload.get("role"):
+            raise UnauthorizedException("Invalid token")
+        return await self._load_account(payload)
 
-                if not org_data:
+    async def _load_account(self, payload: dict) -> User:
+        try:
+            account_id = UUID(payload["sub"])
+            if payload["role"] == "admin":
+                org = await self.session.get(Organization, account_id)
+                if not org or org.is_deleted:
                     raise UnauthorizedException("Organization not found")
-                
-                # Reconstruct a User-compatible object for dependencies
-                # Note: Organization id is organization_id in DB, but User id is id.
+                # a user-shaped object for the role dependencies
                 return User(
-                    id=org_data.id,
-                    organization_id=org_data.id,
-                    email=org_data.admin_email,
-                    password_hash=org_data.admin_password_hash,
-                    first_name=org_data.organization_name,
+                    id=org.id,
+                    organization_id=org.id,
+                    email=org.admin_email,
+                    password_hash=org.admin_password_hash,
+                    first_name=org.organization_name,
                     last_name="",
                     role="admin",
-                    status="active" # Lowercase to match get_current_active_user check
+                    status="active",
                 )
-            else:
-                # Handle regular OrganizationUser login
-                statement = select(User).where(User.id == UUID(user_id))
-                result = await self.session.execute(statement)
-                user = result.scalar_one_or_none()
-                
-                if not user:
-                    raise UnauthorizedException("User not found")
-                
-                # Normalize status for check in deps.py
-                if str(user.status).lower() == "active":
-                    user.status = "active"
-                    
-                return user
+
+            result = await self.session.execute(select(User).where(User.id == account_id))
+            user = result.scalar_one_or_none()
+            if not user or user.is_deleted:
+                raise UnauthorizedException("User not found")
+            # Normalize status for check in deps.py
+            if str(user.status).lower() == "active":
+                user.status = "active"
+            elif payload.get("type") == "refresh":
+                raise UnauthorizedException("User is not active")
+            return user
+        except UnauthorizedException:
+            raise
         except Exception as e:
-            if isinstance(e, UnauthorizedException):
-                raise e
-            logger.error(f"Error in get_current_user: {e}")
+            logger.error(f"Error loading account: {e}")
             raise UnauthorizedException("Invalid authentication")
 
     async def _get_user_by_email(self, email: str) -> User | None:
