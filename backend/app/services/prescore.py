@@ -186,7 +186,7 @@ class PreScoreService:
             used_model = str(data.get("model") or model or "") or None
             return content, "ai-service:ollama", used_model
 
-        llm = get_llm(provider=provider, model=model, temperature=0.0)
+        llm = get_llm(provider=provider, model=model, temperature=0.0, task="ranking")
         raw_response = await llm.ainvoke(prompt)
         content = raw_response.content if hasattr(raw_response, "content") else str(raw_response)
         return str(content), provider, model

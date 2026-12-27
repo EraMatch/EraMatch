@@ -57,6 +57,26 @@ class Settings(BaseSettings):
     OLLAMA_MAX_CONCURRENT_CALLS: int = 4
     OLLAMA_CV_PARSE_TIMEOUT_SECONDS: int = 300
 
+    # llm client: nvidia first when a key is set, then ollama
+    NVIDIA_API_KEY: str = ""
+    NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
+    NVIDIA_MODEL: str = "meta/llama-3.3-70b-instruct"
+    NVIDIA_GRADING_A_MODEL: str = "meta/llama-3.3-70b-instruct"
+    NVIDIA_GRADING_B_MODEL: str = "mistralai/mistral-small-3.1-24b-instruct"
+    OLLAMA_GRADING_A_MODEL: str = ""  # empty means OLLAMA_MODEL
+    OLLAMA_GRADING_B_MODEL: str = "gpt-oss:20b-cloud"  # other family than a
+    LLM_NVIDIA_RPM: int = 40
+    LLM_DAILY_CALL_LIMIT: int = 0  # per organization, 0 is no limit
+    LLM_RETRY_BASE_SECONDS: float = 1.0
+    LLM_TIMEOUT_SECONDS: float = 120
+    BACKEND_API_URL: str = "http://127.0.0.1:8000"
+
+    # engines, overridden per organization by the ai settings
+    OCR_ENGINE: str = "ocria-nano"  # ocria-nano | tesseract
+    STT_ENGINE: str = "midad"  # midad (arabic only, whisper otherwise) | whisper
+    MIDAD_MODEL_REPO: str = "ehabnegm/Midad"
+    MIDAD_MODEL_DIR: str = ""  # local copy, skips the download
+
     # GitHub analysis runtime controls
     GH_ANALYSIS_HTTP_TIMEOUT_SECONDS: int = 30
     GH_ANALYSIS_REPO_SCOUT_LIMIT: int = 4

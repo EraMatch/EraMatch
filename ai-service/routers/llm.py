@@ -1,20 +1,21 @@
 """
-LLM router - endpoints for LLM inference via Ollama Cloud.
+LLM router - model calls go through services/llm_client.py.
 
 Example use cases:
-- Interview evaluation (transcript + reference + rubric)
+- Model calls for the backend (grading and the rest)
 - Generic chat/prompt completion
 - Jina embedding for semantic search
 """
 
 from pathlib import Path
 import logging
+from dataclasses import asdict
 
 import httpx
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from services.ollama import chat_completion
+from services.llm_client import LLMError, chat_completion, complete
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -40,18 +41,6 @@ def _render_prompt_template(template_name: str, replacements: dict[str, str]) ->
     return content
 
 
-def _render_criteria_block(rubric_checks: list[dict]) -> str:
-    lines = []
-    for i, c in enumerate(rubric_checks, 1):
-        check = c.get("check", "")
-        weight = c.get("weight", 0)
-        lines.append(f"{i}. {check} (weight: {weight:.2f})")
-    return "\n".join(lines)
-
-
-SYSTEM_PROMPT = _load_prompt_template("system_prompt.md").strip()
-
-
 class ChatRequest(BaseModel):
     """Generic chat/prompt request."""
 
@@ -67,32 +56,12 @@ class ChatResponse(BaseModel):
     model: str
 
 
-class EvaluateRequest(BaseModel):
-    """Evaluate transcript against reference (video interview use case)."""
-
-    transcript: str
-    reference_answer: str | None = None
-    question: str | None = None
-    rubric: str | None = None
-    rubric_checks: list[dict] | None = None  # [{check, weight}] — triggers G-eval path
-
-
-class EvaluateResponse(BaseModel):
-    """Evaluation result."""
-
-    score: float
-    feedback: str
-    strengths: list[str] | None = None
-    improvements: list[str] | None = None
-    key_points: list[str] | None = None
-    criteria_scores: list[dict] | None = None  # [{check, weight, score_1_5, cited_quote, reasoning}]
-
-
 @router.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
-    """Generic LLM chat endpoint using Ollama"""
+    """generic chat endpoint"""
     try:
         result = await chat_completion(
+            task="interviewer",
             messages=request.messages,
             model=request.model,
         )
@@ -104,141 +73,33 @@ async def chat(request: ChatRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/evaluate", response_model=EvaluateResponse)
-async def evaluate(request: EvaluateRequest):
-    """
-    Evaluate video interview transcript.
+class CompleteRequest(BaseModel):
+    task: str
+    messages: list[dict]
+    schema_: dict | None = Field(default=None, alias="schema")
+    organization_id: str | None = None
+    prompt_version: str | None = None
+    temperature: float | None = None
 
-    If rubric_checks provided: G-eval per-criterion scoring (1–5 per criterion
-    with cited quote + reasoning, weighted into an overall score).
-    Otherwise: free-text rubric scoring via evaluate_rubric.md (legacy path).
-    """
-    import json as _json, re as _re
 
-    # ── G-eval path: structured per-criterion scoring ─────────────────────────
-    if request.rubric_checks:
-        criteria_block = _render_criteria_block(request.rubric_checks)
-
-        prompt = _render_prompt_template(
-            "evaluate_rubric_criteria.md",
-            {
-                "SYSTEM_PROMPT": SYSTEM_PROMPT,
-                "QUESTION_BLOCK": request.question or "",
-                "CRITERIA_BLOCK": criteria_block,
-                "TRANSCRIPT": request.transcript or "[No transcript available]",
-            },
-        )
-
-        try:
-            result = await chat_completion(
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
-            )
-            content = result["content"].strip()
-            if content.startswith("```"):
-                content = _re.sub(r"^```[a-z]*\n?", "", content)
-                content = _re.sub(r"\n?```$", "", content.strip())
-
-            parsed = _json.loads(content)
-            criteria_scores = parsed.get("criteria_scores", [])
-            overall_feedback = parsed.get("overall_feedback", "")
-
-            total_weight = sum(c.get("weight", 0) for c in criteria_scores) or 1.0
-            weighted_sum = sum(
-                c.get("score_1_5", 1) * c.get("weight", 0) for c in criteria_scores
-            )
-            score = round((weighted_sum / total_weight) / 5 * 100, 1)
-
-            return EvaluateResponse(
-                score=max(0.0, min(100.0, score)),
-                feedback=overall_feedback,
-                criteria_scores=criteria_scores,
-            )
-        except Exception as e:
-            logger.warning(f"G-eval scoring failed, falling back to legacy path: {e}")
-            # Fall through to legacy path
-
-    # ── Legacy path: free-text rubric ────────────────────────────────────────
-    rubric_block = ""
-    if request.rubric:
-        rubric_block = "\n".join(
-            [
-                "## Evaluation Rubric (REQUIRED - evaluate strictly against these criteria)",
-                request.rubric,
-                "",
-                "For EACH criterion above:",
-                "- Check if addressed in the response",
-                "- Assess depth and accuracy",
-                "- Note specific examples or lack thereof",
-                "",
-            ]
-        )
-
-    question_block = ""
-    if request.question:
-        question_block = "\n".join(["## Interview Question", request.question, ""])
-
-    reference_block = ""
-    if request.reference_answer:
-        reference_block = "\n".join(
-            ["## Reference/Model Answer", request.reference_answer, ""]
-        )
-
-    prompt = _render_prompt_template(
-        "evaluate_rubric.md",
-        {
-            "SYSTEM_PROMPT": SYSTEM_PROMPT,
-            "RUBRIC_BLOCK": rubric_block,
-            "QUESTION_BLOCK": question_block,
-            "REFERENCE_BLOCK": reference_block,
-            "TRANSCRIPT": request.transcript or "[No transcript available]",
-        },
-    )
-
+@router.post("/complete")
+async def complete_task(request: CompleteRequest):
+    """the only way the backend reaches a model."""
     try:
-        result = await chat_completion(
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
+        result = await complete(
+            request.task,
+            request.messages,
+            schema=request.schema_,
+            organization_id=request.organization_id,
+            prompt_version=request.prompt_version,
+            temperature=request.temperature,
         )
-        content = result["content"]
-        score = 50.0
-        feedback = content
-        strengths = []
-        improvements = []
-
-        for line in content.split("\n"):
-            line = line.strip()
-            if line.startswith("SCORE:"):
-                try:
-                    score_text = line.split("SCORE:")[1].strip()
-                    match = _re.search(r"(\d+\.?\d*)", score_text)
-                    if match:
-                        score = float(match.group(1))
-                except Exception:
-                    pass
-            elif line.startswith("FEEDBACK:"):
-                feedback = line.split("FEEDBACK:")[1].strip()
-            elif line.startswith("STRENGTHS:"):
-                strengths = [
-                    s.strip() for s in line.split("STRENGTHS:")[1].split(",") if s.strip()
-                ]
-            elif line.startswith("IMPROVEMENTS:"):
-                improvements = [
-                    s.strip() for s in line.split("IMPROVEMENTS:")[1].split(",") if s.strip()
-                ]
-
-        return EvaluateResponse(
-            score=max(0.0, min(100.0, score)),
-            feedback=feedback,
-            strengths=strengths or None,
-            improvements=improvements or None,
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except ValueError as exc:
+        status = 502 if isinstance(exc, LLMError) else 422
+        raise HTTPException(status_code=status, detail=str(exc))
+    except LLMError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return asdict(result)
 
 
 # ── Smart Candidate Ranking ───────────────────────────────────────────────────
@@ -327,6 +188,7 @@ async def smart_rank(request: SmartRankRequest):
 
     try:
         result = await chat_completion(
+            task="ranking",
             messages=[{"role": "user", "content": prompt}],
         )
         content = result["content"].strip()
@@ -451,6 +313,7 @@ async def extract_keywords(request: KeywordExtractRequest):
 
     try:
         result = await chat_completion(
+            task="ranking",
             messages=[{"role": "user", "content": prompt}],
         )
         content = result["content"].strip()
@@ -645,6 +508,7 @@ async def jd_rank(request: JDRankRequest):
 
     try:
         result = await chat_completion(
+            task="ranking",
             messages=[{"role": "user", "content": prompt}],
         )
         content = result["content"].strip()

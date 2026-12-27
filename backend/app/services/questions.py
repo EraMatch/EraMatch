@@ -369,7 +369,7 @@ class QuestionService:
 
         provider = (settings.HELPER_PRIMARY_PROVIDER or "ollama").strip().lower()
         model = (settings.HELPER_PRIMARY_MODEL or "gemini-3-flash-preview:cloud").strip()
-        llm = get_llm(provider, model=model)
+        llm = get_llm(provider, model=model, task="question_generation")
         response = await llm.ainvoke(prompt)
         content = getattr(response, "content", "")
 

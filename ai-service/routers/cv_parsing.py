@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from config import settings
-from services.ollama import chat_completion
+from services.llm_client import chat_completion
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -304,6 +304,7 @@ async def parse_cv(request: CVParseRequest):
         for json_attempt in range(max_json_retries):
             result = await chat_completion(
                 messages=[{"role": "user", "content": prompt}],
+                task="cv_parsing",
                 model=CV_PARSING_MODEL,
                 response_format="json",
                 host=settings.OLLAMA_LOCAL_HOST,

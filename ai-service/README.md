@@ -47,7 +47,7 @@ graph TB
     
     C -->|POST /transcribe/| D
     E -->|transcript + confidence| C
-    C -->|POST /llm/evaluate| F
+    C -->|POST /llm/complete| F
     G -->|score + feedback| C
     C --> H[(Database)]
     
@@ -67,12 +67,10 @@ graph TB
 - **Output**: Transcript, confidence, duration
 - **Performance**: ~8-12s for 120s video (CPU), ~3-5s (GPU)
 
-### 2. **LLM Evaluation** (`/llm/evaluate`)
-- **Model**: Gemma3 4B - **Cloud API** (Ollama Cloud)
-- **Deployment**: Hosted by Ollama (https://ollama.com)
-- **Input**: Transcript, question, reference answer
-- **Output**: Score (0-100), detailed feedback
-- **Performance**: ~2-4s per evaluation
+### 2. **Models** (`/llm/complete`)
+- One client, `services/llm_client.py`: NVIDIA (when `NVIDIA_API_KEY` is set), then Ollama
+- Retry, rate limit, daily limit per organization and cache for temperature 0
+- Grading uses two tasks (`grading_a`, `grading_b`) on different model families
 
 ---
 
@@ -176,7 +174,7 @@ OLLAMA_MODEL=gemma3:4b-cloud
 ```
 
 **Alternative Cloud Providers**:
-- OpenAI GPT-4: Modify `services/ollama.py` to use OpenAI SDK
+- NVIDIA: set `NVIDIA_API_KEY`; other OpenAI compatible servers: set `NVIDIA_BASE_URL`
 - Anthropic Claude: Use `anthropic` library
 - Google Gemini: Use `google-generativeai` library
 
@@ -296,22 +294,12 @@ async def process_item(data: str, background_tasks: BackgroundTasks):
 
 ---
 
-### `POST /llm/evaluate`
+### `POST /llm/complete`
 ```json
-{
-  "transcript": "I ensure code quality through...",
-  "question": "How do you ensure code quality?",
-  "reference_answer": "Testing, code review, CI/CD"
-}
+{"task": "grading_a", "messages": [{"role": "user", "content": "..."}], "schema": {"type": "object"}}
 ```
 
-**Response:**
-```json
-{
-  "score": 85.0,
-  "feedback": "Strong answer covering testing and review..."
-}
-```
+Returns `text`, `data`, `provider`, `model`, `prompt_version` and `usage`. 503 when no model answers, 502 when the reply does not match the schema.
 
 ---
 

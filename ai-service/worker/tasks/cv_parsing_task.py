@@ -5,7 +5,7 @@ import asyncio
 from worker.celery_app import celery_app
 from config import settings
 from routers.cv_parsing import _load_prompt, _extract_json, _normalize_parsed, CV_PARSING_MODEL, _mock_parse_response
-from services.ollama import chat_completion
+from services.llm_client import chat_completion
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,7 @@ async def async_parse_cv_and_webhook(cv_text: str, tenant_id: str, job_id: str, 
             for json_attempt in range(max_json_retries):
                 result = await chat_completion(
                     messages=[{"role": "user", "content": prompt}],
+                    task="cv_parsing",
                     model=CV_PARSING_MODEL,
                     response_format="json",
                     timeout_seconds=settings.OLLAMA_CV_PARSE_TIMEOUT_SECONDS,

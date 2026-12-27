@@ -3043,7 +3043,7 @@ class RecruiterService:
         )
 
         try:
-            llm = get_llm(provider, model=model) if model else get_llm(provider)
+            llm = get_llm(provider, model=model, task="question_generation")
             response = await llm.ainvoke(prompt)
             payload = self._extract_json_payload(getattr(response, "content", ""))
 
@@ -3297,7 +3297,7 @@ class RecruiterService:
         )
 
         try:
-            llm = get_llm(provider, model=model, temperature=0.2)
+            llm = get_llm(provider, model=model, temperature=0.2, task="question_generation")
             response = await llm.ainvoke(prompt)
             refined = str(getattr(response, "content", "")).strip()
             if refined.startswith("```") and refined.endswith("```"):
@@ -3383,7 +3383,7 @@ class RecruiterService:
         model = (settings.HELPER_PRIMARY_MODEL or "gemini-3-flash-preview:cloud").strip()
 
         try:
-            llm = get_llm(provider, model=model, temperature=0.3)
+            llm = get_llm(provider, model=model, temperature=0.3, task="question_generation")
             response = await llm.ainvoke(prompt)
             raw = str(getattr(response, "content", "")).strip()
 
@@ -3485,7 +3485,7 @@ class RecruiterService:
         }
 
         try:
-            llm = get_llm(provider, model=model, temperature=0.3)
+            llm = get_llm(provider, model=model, temperature=0.3, task="question_generation")
             response = await llm.ainvoke(prompt)
             raw = str(getattr(response, "content", "")).strip()
 

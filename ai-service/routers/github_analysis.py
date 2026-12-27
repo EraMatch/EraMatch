@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from config import settings
-from services.ollama import chat_completion
+from services.llm_client import chat_completion
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -701,6 +701,7 @@ async def _llm_json(prompt: str, model: str, stage: str = "unknown") -> Any:
     timeout_seconds = float(settings.OLLAMA_GH_STAGE_TIMEOUT_SECONDS)
     result = await chat_completion(
         messages=[{"role": "user", "content": prompt}],
+        task="github_analysis",
         model=model,
         timeout_seconds=timeout_seconds,
     )

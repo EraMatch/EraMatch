@@ -1,4 +1,4 @@
 """Services package for AI operations."""
-from . import ollama, huggingface
+from . import huggingface, llm_client
 
-__all__ = ["ollama", "huggingface"]
+__all__ = ["llm_client", "huggingface"]

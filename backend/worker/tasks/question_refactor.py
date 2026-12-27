@@ -73,7 +73,7 @@ Provide your response strictly as JSON with the following schema:
 @run_once(QuestionImportJob)
 def refactor_questions_batch(job_id: str, question_ids_str: list[str], org_id: str, refactor_type: str = "all"):
     logger.info(f"Starting refactor for job {job_id}, {len(question_ids_str)} questions, type: {refactor_type}")
-    llm = get_llm("ollama")
+    llm = get_llm("ollama", task="question_generation", organization_id=org_id)
 
     prompt_template = PROMPTS.get(refactor_type, PROMPTS["all"])
     prompt = PromptTemplate.from_template(prompt_template)
