@@ -7,7 +7,7 @@ class GlobalStatsResponse(BaseModel):
     openPositions: int
     activeProjects: int
     totalApplicants: int
-    avgTimeToFill: float
+    avgTimeToFill: float | None = None
 
 class PipelineStageStats(BaseModel):
     stage: str
@@ -18,34 +18,6 @@ class PipelineStageStats(BaseModel):
 class PipelineStatsResponse(BaseModel):
     """Response schema for recruitment pipeline funnel."""
     stages: list[PipelineStageStats]
-
-class HealthMetrics(BaseModel):
-    onTrack: int
-    atRisk: int
-
-class QualityMetrics(BaseModel):
-    high: int
-    needsImprove: int
-
-class IntegrityStats(BaseModel):
-    cheatingDetected: int
-    highRisk: int
-    mediumRisk: int
-    lowRisk: int
-
-class StageTiming(BaseModel):
-    stage: str
-    days: int
-    target: int
-    status: str  # 'good' | 'slow'
-
-class HealthAnalyticsResponse(BaseModel):
-    """Response schema for dashboard health & analytics."""
-    health: HealthMetrics
-    velocity: float
-    quality: QualityMetrics
-    integrity: IntegrityStats
-    stageTiming: list[StageTiming]
 
 class PaymentMethodResponse(BaseModel):
     """Response schema for payment method details."""

@@ -18,7 +18,7 @@ export interface Project {
     positionsCount: number;
     applicantsCount: number;
     subGroupsCount: number;
-    avgTimeToFill: number;
+    avgTimeToFill: number | null;
     openDate: string;
     description?: string;
     status: string; // Added status

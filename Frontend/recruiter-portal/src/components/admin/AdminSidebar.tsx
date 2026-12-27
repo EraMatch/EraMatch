@@ -9,6 +9,7 @@ import {
   LogOut,
 
   ClipboardCheck,
+  BarChart3,
 } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import { authService } from "../../services/auth.service";
@@ -79,6 +80,10 @@ export function AdminSidebar() {
 
         <NavLink to="/admin/members" className={({ isActive }) => getLinkClass(isActive)} title="Organization Members">
           <Users size={24} />
+        </NavLink>
+
+        <NavLink to="/admin/analytics" className={({ isActive }) => getLinkClass(isActive)} title="Analytics">
+          <BarChart3 size={24} />
         </NavLink>
 
         <NavLink to="/admin/delegation" className={({ isActive }) => getLinkClass(isActive)} title="Recruiter Delegation">

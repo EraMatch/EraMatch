@@ -15,7 +15,6 @@ export const adminService = {
 
         return fetchAPI<any>(url);
     },
-    getHealthAnalytics: async () => fetchAPI<any>('/admin/stats/analytics'),
     getMemberStats: async () => fetchAPI<any>('/admin/members/stats'),
     getMemberPrivileges: async (userId: string) => fetchAPI<any>(`/admin/members/${userId}/privileges`),
     updateMemberPrivileges: async (userId: string, permissions: any) => fetchAPI<any>(`/admin/members/${userId}/privileges`, {
@@ -35,42 +34,27 @@ export const adminService = {
     },
 
     getDashboardStats: async () => {
-        const [globalStats, projects, positions, groups, pipelineParams, analytics] = await Promise.all([
-            fetchAPI<any>('/admin/stats/global').catch(() => ({})),
-            fetchAPI<Project[]>('/recruiter/projects?status=active').catch(() => []),
-            fetchAPI<JobPosition[]>('/recruiter/positions').catch(() => []),
-            fetchAPI<PositionGroup[]>('/admin/groups').catch(() => []),
-            fetchAPI<any>('/admin/stats/pipeline').catch(() => null),
-            fetchAPI<any>('/admin/stats/analytics').catch(() => null)
+        const [globalStats, projects, positions, groups, pipelineParams] = await Promise.all([
+            fetchAPI<any>('/admin/stats/global'),
+            fetchAPI<Project[]>('/recruiter/projects?status=active'),
+            fetchAPI<JobPosition[]>('/recruiter/positions'),
+            fetchAPI<PositionGroup[]>('/admin/groups'),
+            fetchAPI<any>('/admin/stats/pipeline')
         ]);
-
-        console.log('🔍 Dashboard Stats Debug:', {
-            globalStats,
-            analytics,
-            projects: projects.length,
-            positions: positions.length
-        });
 
         // Transform pipeline data using the helper
         const pipelineData = adminService.transformPipelineData(pipelineParams);
 
-        const transformedProjects = (projects || []).map((p: any) => {
-            console.log('🔧 Transforming project:', p);
-            const transformed = {
-                ...p,
-                id: p.project_id || p.id,
-                projectName: p.name || p.projectName || 'Unnamed Project',
-                positionsCount: p.positionsCount || p.positions_count || 0,
-                applicantsCount: p.applicantsCount || p.applicants_count || 0,
-                subGroupsCount: p.subGroupsCount || p.sub_groups_count || 0,
-                avgTimeToFill: p.avgTimeToFill || p.avg_time_to_fill || 0,
-                openDate: p.openDate || p.created_at || p.open_date || new Date().toISOString()
-            };
-            console.log('✅ Transformed to:', transformed);
-            return transformed;
-        });
-
-        console.log('📦 Final transformed projects:', transformedProjects);
+        const transformedProjects = (projects || []).map((p: any) => ({
+            ...p,
+            id: p.project_id || p.id,
+            projectName: p.name || p.projectName || 'Unnamed Project',
+            positionsCount: p.positionsCount || p.positions_count || 0,
+            applicantsCount: p.applicantsCount || p.applicants_count || 0,
+            subGroupsCount: p.subGroupsCount || p.sub_groups_count || 0,
+            avgTimeToFill: p.avgTimeToFill ?? p.avg_time_to_fill ?? null,
+            openDate: p.openDate || p.created_at || p.open_date || new Date().toISOString()
+        }));
 
         const transformedPositions = (positions || []).map((p: any) => ({
             ...p,
@@ -101,14 +85,7 @@ export const adminService = {
             jobPositions: transformedPositions,
             positionGroups: transformedGroups,
             pipelineData, // Pass transformed data
-            recentGroups: groups.slice(0, 3),
-            avgTimeToFill: globalStats.avgTimeToFill || 0,
-            revenue: globalStats.revenue || {
-                current: 0,
-                target: 0,
-                growth: 0
-            },
-            analytics: globalStats.analytics || analytics // Use globalStats.analytics as primary source
+            recentGroups: groups.slice(0, 3)
         };
     },
 
@@ -202,54 +179,14 @@ export const adminService = {
 
     getAlerts: async () => fetchAPI('/admin/alerts'),
 
+    // failures are thrown, the page shows them as errors
     getGroupAnalytics: async (groupId: string) => {
-        try {
-            const [analysis, technicalAI, risks] = await Promise.all([
-                fetchAPI<any>(`/recruiter/groups/${groupId}/analysis`).catch(() => null),
-                fetchAPI<any>(`/recruiter/groups/${groupId}/technical-ai`).catch(() => null),
-                fetchAPI<any>(`/recruiter/groups/${groupId}/risks`).catch(() => null)
-            ]);
-
-            if (!analysis) return null;
-
-            return {
-                matchAccuracy: analysis.matchAccuracy || 0,
-                totalCandidates: analysis.totalCandidates || 0,
-                initialMatchScore: analysis.matchAccuracy || 0, // Frontend uses this
-                phases: {
-                    assessment: technicalAI?.tech ? {
-                        avgScore: technicalAI.tech.avgScore || 0,
-                        passRate: technicalAI.tech.passRate || 0,
-                        completed: technicalAI.tech.completed || 0,
-                        cheatingDetected: risks?.cheatingDetected || 0,
-                        highRisk: risks?.high || 0,
-                        mediumRisk: risks?.medium || 0,
-                        lowRisk: risks?.low || 0
-                    } : null,
-                    aiInterview: technicalAI?.ai ? {
-                        avgScore: technicalAI.ai.avgScore || 0,
-                        avgConfidence: technicalAI.ai.avgConfidence || 0,
-                        sentimentPositive: technicalAI.ai.sentimentPositive || 0,
-                        sentimentNeutral: technicalAI.ai.sentimentNeutral || 0,
-                        sentimentNegative: technicalAI.ai.sentimentNegative || 0,
-                        passRate: technicalAI.ai.passRate || 0,
-                        completed: technicalAI.ai.completed || 0
-                    } : null,
-                    liveInterview: {
-                        // Mock/Partial for now as backend doesn't fully support live interview stats yet
-                        completed: 0,
-                        scheduled: 0,
-                        avgRating: 0,
-                        recommended: 0,
-                        rejected: 0,
-                        pending: 0
-                    }
-                }
-            };
-        } catch (error) {
-            console.error('Error fetching group analytics:', error);
-            return null;
-        }
+        const [analysis, technicalAI, risks] = await Promise.all([
+            fetchAPI<any>(`/recruiter/groups/${groupId}/analysis`),
+            fetchAPI<any>(`/recruiter/groups/${groupId}/technical-ai`),
+            fetchAPI<any>(`/recruiter/groups/${groupId}/risks`)
+        ]);
+        return { analysis, technicalAI, risks };
     },
 
     reassignRecruiter: async (positionId: string, recruiterId: string, type: 'HR' | 'Technical') => {
@@ -306,60 +243,42 @@ export const adminService = {
      * Returns aggregated position count for all HR and Technical recruiters
      */
     getRecruiterWorkloadDistribution: async () => {
-        try {
-            const data = await adminService.getRecruiterDelegation();
-            
-            // Combine and format HR and Technical recruiters
-            const allRecruiters = [
-                ...(data.hrRecruiters || []).map((r: any) => ({
-                    id: r.id,
-                    name: r.name || 'Unknown',
-                    positionsCount: r.assignedCount || 0,
-                    type: 'HR'
-                })),
-                ...(data.technicalRecruiters || []).map((r: any) => ({
-                    id: r.id,
-                    name: r.name || 'Unknown',
-                    positionsCount: r.assignedCount || 0,
-                    type: 'Technical'
-                }))
-            ];
-            
-            // Aggregate by recruiter type
-            const hrLoadSum = (data.hrRecruiters || []).reduce((sum: number, r: any) => sum + (r.assignedCount || 0), 0);
-            const techLoadSum = (data.technicalRecruiters || []).reduce((sum: number, r: any) => sum + (r.assignedCount || 0), 0);
-            
-            return {
-                hrRecruiters: data.hrRecruiters || [],
-                technicalRecruiters: data.technicalRecruiters || [],
-                allRecruiters,
-                summary: {
-                    hrTotalLoad: hrLoadSum,
-                    technicalTotalLoad: techLoadSum,
-                    totalLoad: hrLoadSum + techLoadSum,
-                    hrCount: (data.hrRecruiters || []).length,
-                    technicalCount: (data.technicalRecruiters || []).length,
-                    avgHRLoad: (data.hrRecruiters || []).length > 0 ? hrLoadSum / (data.hrRecruiters || []).length : 0,
-                    avgTechnicalLoad: (data.technicalRecruiters || []).length > 0 ? techLoadSum / (data.technicalRecruiters || []).length : 0
-                }
-            };
-        } catch (error) {
-            console.error('Error fetching recruiter workload distribution:', error);
-            return {
-                hrRecruiters: [],
-                technicalRecruiters: [],
-                allRecruiters: [],
-                summary: {
-                    hrTotalLoad: 0,
-                    technicalTotalLoad: 0,
-                    totalLoad: 0,
-                    hrCount: 0,
-                    technicalCount: 0,
-                    avgHRLoad: 0,
-                    avgTechnicalLoad: 0
-                }
-            };
-        }
+        const data = await adminService.getRecruiterDelegation();
+        
+        // Combine and format HR and Technical recruiters
+        const allRecruiters = [
+            ...(data.hrRecruiters || []).map((r: any) => ({
+                id: r.id,
+                name: r.name || 'Unknown',
+                positionsCount: r.assignedCount || 0,
+                type: 'HR'
+            })),
+            ...(data.technicalRecruiters || []).map((r: any) => ({
+                id: r.id,
+                name: r.name || 'Unknown',
+                positionsCount: r.assignedCount || 0,
+                type: 'Technical'
+            }))
+        ];
+        
+        // Aggregate by recruiter type
+        const hrLoadSum = (data.hrRecruiters || []).reduce((sum: number, r: any) => sum + (r.assignedCount || 0), 0);
+        const techLoadSum = (data.technicalRecruiters || []).reduce((sum: number, r: any) => sum + (r.assignedCount || 0), 0);
+        
+        return {
+            hrRecruiters: data.hrRecruiters || [],
+            technicalRecruiters: data.technicalRecruiters || [],
+            allRecruiters,
+            summary: {
+                hrTotalLoad: hrLoadSum,
+                technicalTotalLoad: techLoadSum,
+                totalLoad: hrLoadSum + techLoadSum,
+                hrCount: (data.hrRecruiters || []).length,
+                technicalCount: (data.technicalRecruiters || []).length,
+                avgHRLoad: (data.hrRecruiters || []).length > 0 ? hrLoadSum / (data.hrRecruiters || []).length : 0,
+                avgTechnicalLoad: (data.technicalRecruiters || []).length > 0 ? techLoadSum / (data.technicalRecruiters || []).length : 0
+            }
+        };
     },
 
     getArchivedProjects: async () => {

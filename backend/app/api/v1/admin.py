@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from app.api.deps import DbSession, AdminUser
 from app.services import AdminService
 from app.schemas import (
-    UserResponse, GlobalStatsResponse, PipelineStatsResponse, HealthAnalyticsResponse,
+    UserResponse, GlobalStatsResponse, PipelineStatsResponse, 
     PaymentMethodResponse, MemberStatsResponse, MemberPrivilegesResponse, MemberPrivilegesUpdate,
     MemberRegisterRequest, MemberRegisterResponse, AdminSettingsResponse, AdminProfileUpdate,
     OrganizationSettingsUpdate, PreferencesUpdate, PositionGroupResponse,
@@ -73,15 +73,6 @@ async def get_pipeline_stats(
     """
     service = AdminService(session, admin)
     return await service.get_pipeline_stats(project_id=project_id, position_id=position_id)
-
-@router.get("/stats/analytics", response_model=HealthAnalyticsResponse)
-async def get_health_analytics(session: DbSession, admin: AdminUser):
-    """
-    Get dashboard health & analytics metrics.
-    Requires admin role.
-    """
-    service = AdminService(session, admin)
-    return await service.get_health_analytics()
 
 @router.get("/subscription")
 async def get_subscription_plans(session: DbSession, admin: AdminUser):

@@ -1,4 +1,5 @@
-import { ChevronLeft, Plus, Pencil, Sparkles, BarChart3, Users, TrendingUp, Briefcase, Archive, XCircle, CheckCircle2, Loader2, Lock } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ChevronLeft, Plus, Pencil, BarChart3, Users, TrendingUp, Briefcase, Archive, XCircle, CheckCircle2, Lock } from 'lucide-react';
 import { Button } from '../../ui/button';
 import LoadingSpinner from '../../common/LoadingSpinner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../../ui/dialog';
@@ -630,6 +631,7 @@ export function ProjectDetailView({ projectId, projectDescription, projectStatus
                     </p>
                   </Card>
 
+
                   <Card className="p-[20px] rounded-[10px] shadow-sm bg-white">
                     <div className="flex items-center gap-[12px]">
                       <div className="w-[40px] h-[40px] rounded-[8px] bg-blue-50 flex items-center justify-center">
@@ -648,7 +650,17 @@ export function ProjectDetailView({ projectId, projectDescription, projectStatus
                   </Card>
                 </div>
 
-                <div className="mb-[24px]">
+                <div className="grid grid-cols-2 gap-[16px] mb-[24px]">
+                  <Card className="p-[24px] rounded-[10px] shadow-sm bg-white">
+                    <h3 className="text-black text-[16px] mb-[8px] font-['Arimo',sans-serif]">Recruitment Funnel</h3>
+                    <p className="text-[#6b7280] text-[13px] mb-[16px] font-['Arimo',sans-serif]">
+                      The funnel is counted per position, with the people behind each step.
+                    </p>
+                    <Link to="/recruiter/analytics?view=position" className="text-[13px] text-indigo-700 hover:underline">
+                      Open position analytics
+                    </Link>
+                  </Card>
+
                   {/* Position Breakdown */}
                   <Card className="p-[24px] rounded-[10px] shadow-sm bg-white">
                     <h3 className="text-black text-[16px] mb-[8px] font-['Arimo',sans-serif]">Position Breakdown</h3>

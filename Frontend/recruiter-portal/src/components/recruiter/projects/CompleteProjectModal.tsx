@@ -1,4 +1,4 @@
-import { CheckCircle2, AlertCircle, Lock, TrendingUp, Users, Target } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Lock, Users, Target } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../../ui/dialog';
 import { Button } from '../../ui/button';
 import { Textarea } from '../../ui/textarea';
