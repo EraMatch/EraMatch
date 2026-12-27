@@ -22,7 +22,8 @@ export function ArchiveGroupModal({ groupName, nonRejectedCount, onConfirm, onCl
     };
 
     return (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120] p-4" role="dialog" aria-modal="true" aria-label="Archive group"
+            onKeyDown={(e) => e.key === 'Escape' && onClose()}>
             <div className="bg-white rounded-[12px] shadow-xl w-full max-w-[480px]">
                 {/* Header */}
                 <div className="flex items-start justify-between p-6 border-b border-[#e5e7eb]">

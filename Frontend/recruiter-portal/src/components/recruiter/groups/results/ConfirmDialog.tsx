@@ -16,7 +16,7 @@ export function ConfirmDialog({ title, children, confirm, pending, onConfirm, on
 }) {
     return (
         <AlertDialog open onOpenChange={(open) => !open && onCancel()}>
-            <AlertDialogContent>
+            <AlertDialogContent className="z-[120]">
                 <AlertDialogHeader>
                     <AlertDialogTitle>{title}</AlertDialogTitle>
                     <AlertDialogDescription asChild><div>{children}</div></AlertDialogDescription>

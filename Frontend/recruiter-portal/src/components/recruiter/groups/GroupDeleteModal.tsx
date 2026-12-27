@@ -54,7 +54,7 @@ export function GroupDeleteModal({
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-[500px] p-0 overflow-hidden rounded-[24px] border-none shadow-2xl">
+      <DialogContent className="z-[120] max-h-[90vh] overflow-y-auto sm:max-w-[500px] p-0 overflow-hidden rounded-[24px] border-none shadow-2xl">
         <div className="bg-white">
           {/* Warning Header */}
           <div className="bg-red-50 px-6 py-8 flex flex-col items-center text-center border-b border-red-100">
