@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import service_auth
 from config import settings
 from main import app
+from routers import proctoring
 
 KEY = "test-key-" + "x" * 32
 SERVICE = {"X-Service-Key": KEY}
@@ -32,6 +33,27 @@ CANDIDATE_ENDPOINTS = {
 @pytest.fixture(autouse=True)
 def service_key(monkeypatch):
     monkeypatch.setattr(settings, "AI_SERVICE_KEY", KEY)
+
+
+class FakeRedis:
+    """In-memory stand-in, so these tests need no Redis server."""
+
+    def __init__(self):
+        self.store = {}
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def set(self, key, value, ex=None):
+        self.store[key] = value
+
+    def keys(self, pattern):
+        return list(self.store)
+
+
+@pytest.fixture(autouse=True)
+def fake_redis(monkeypatch):
+    monkeypatch.setattr(proctoring.SESSION_MANAGER, "redis_client", FakeRedis())
 
 
 @pytest.fixture
