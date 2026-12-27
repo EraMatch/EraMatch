@@ -4,6 +4,9 @@ import { useNavigate } from 'react-router-dom';
 import { Button } from './ui/button';
 import { Logo } from './ui/Logo';
 import { useCandidateHome } from '../hooks/candidate/useCandidateHome';
+import { useQuery } from '@tanstack/react-query';
+import { candidateService } from '../services/candidate.service';
+import { describeOutcome, outcomeFor } from '../utils/outcomes';
 
 interface CandidateHomePageProps {
   onOpenTestingPage?: () => void;
@@ -54,6 +57,7 @@ export function CandidateHomePage({
 }: CandidateHomePageProps) {
   const navigate = useNavigate();
   const { data: rawHomeData, isLoading } = useCandidateHome();
+  const { data: outcomes } = useQuery({ queryKey: ['candidate', 'outcomes'], queryFn: candidateService.getOutcomes });
   const homeData = rawHomeData as HomeData | null ?? null;
   const remoteNotifications: Notification[] = (homeData?.notifications || []).map((n: any) => ({
     ...n,
@@ -80,8 +84,11 @@ export function CandidateHomePage({
   const stages = homeData?.stages || [];
   const currentStage = homeData?.current_stage;
 
-  // All stages completed?
-  const allCompleted = stages.length > 0 && stages.every(s => s.status === 'completed');
+  // with nothing to start, say the same as the outcomes page
+  const outcome = outcomeFor(outcomes, homeData?.position?.job_title);
+  const waiting = outcome
+    ? describeOutcome(outcome)
+    : { label: 'Waiting', next: 'There is nothing to do right now. Check back later.' };
 
   const unreadCount = notifications.filter(n => !n.read).length;
 
@@ -89,22 +96,13 @@ export function CandidateHomePage({
     console.log('Mark all read requested');
   };
 
-  // Get overall application status based on stages
-  const getOverallStatus = () => {
-    if (allCompleted) return 'Completed';
-    if (stages.some(s => s.status === 'in_progress')) return 'In Progress';
-    if (stages.some(s => s.status === 'unlocked')) return 'Ready';
-    return 'Pending';
-  };
-
-  const overallStatus = getOverallStatus();
+  const overallStatus = !currentStage ? waiting.label : currentStage.status === 'in_progress' ? 'In progress' : 'Ready';
   const statusColors: Record<string, { bg: string; border: string; text: string }> = {
-    'Completed': { bg: 'bg-emerald-50', border: 'border-emerald-200', text: 'text-emerald-600' },
-    'In Progress': { bg: 'bg-blue-50', border: 'border-blue-200', text: 'text-blue-600' },
+    'Offer': { bg: 'bg-emerald-50', border: 'border-emerald-200', text: 'text-emerald-600' },
+    'In progress': { bg: 'bg-blue-50', border: 'border-blue-200', text: 'text-blue-600' },
     'Ready': { bg: 'bg-amber-50', border: 'border-amber-200', text: 'text-amber-600' },
-    'Pending': { bg: 'bg-gray-50', border: 'border-gray-200', text: 'text-gray-600' },
   };
-  const sc = statusColors[overallStatus] || statusColors['Pending'];
+  const sc = statusColors[overallStatus] ?? { bg: 'bg-gray-50', border: 'border-gray-200', text: 'text-gray-600' };
 
   // Navigate to the right page based on stage type
   const handleStartStage = () => {
@@ -113,14 +111,14 @@ export function CandidateHomePage({
     if (stageType === 'assessment') navigate('/assessment/technical');
     else if (stageType === 'ai_interview') navigate('/interview/video');
     else if (stageType === 'live_interview') navigate('/assessment/live');
-    else navigate('/testing');
+    else navigate('/outcomes');
   };
 
   return (
     <div className="min-h-screen w-full overflow-auto bg-[#fafbfc]">
       {/* Header */}
       <div className="bg-white border-b border-[#e5e7eb]">
-        <div className="max-w-[1200px] mx-auto px-[48px] py-[20px] flex items-center justify-between">
+        <div className="max-w-[1200px] mx-auto px-[16px] sm:px-[48px] py-[20px] flex items-center justify-between">
           <div className="flex items-center gap-[12px]">
             <Logo size={40} />
           </div>
@@ -140,7 +138,7 @@ export function CandidateHomePage({
         </div>
       </div>
 
-      <div className="max-w-[1200px] mx-auto px-[48px] py-[32px]">
+      <div className="max-w-[1200px] mx-auto px-[16px] sm:px-[48px] py-[32px]">
         {/* Welcome Section */}
         <div className="mb-[32px]">
           <h1 className="font-['Arimo',sans-serif] text-[32px] text-black mb-[8px]">
@@ -151,9 +149,9 @@ export function CandidateHomePage({
           </p>
         </div>
 
-        <div className="grid grid-cols-3 gap-[24px] mb-[32px]">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-[24px] mb-[32px]">
           {/* Application Progress */}
-          <div className="col-span-2">
+          <div className="min-w-0 lg:col-span-2">
             <div className="bg-white rounded-[12px] shadow-sm border border-[#e5e7eb] p-[24px]">
               <h2 className="font-['Arimo',sans-serif] text-[18px] text-black mb-[20px]">
                 Application Progress
@@ -217,16 +215,12 @@ export function CandidateHomePage({
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-[6px]">
                     <span className="font-['Arimo',sans-serif] text-[12px] text-[#6b7280]">
-                      {allCompleted
-                        ? 'All stages completed — wait for recruiter to proceed'
-                        : currentStage
-                          ? `Current Stage: ${currentStage.title}`
-                          : 'No active stage — wait for recruiter to start one'}
+                      {currentStage ? `Current stage: ${currentStage.title}` : waiting.label}
                     </span>
                   </div>
                   <button
-                    onClick={() => navigate('/testing')}
-                    className="flex items-center gap-[6px] text-[#6366f1] hover:text-[#5558e3] transition-colors"
+                    onClick={() => navigate('/outcomes')}
+                    className="flex shrink-0 items-center gap-[6px] text-[#6366f1] hover:text-[#5558e3] transition-colors"
                   >
                     <span className="font-['Arimo',sans-serif] text-[13px] font-medium">
                       View Details
@@ -243,22 +237,7 @@ export function CandidateHomePage({
                 </h3>
 
                 <div className="bg-[#fafbfc] rounded-[10px] p-[20px] border border-[#e5e7eb]">
-                  {allCompleted ? (
-                    /* All done — show completed message */
-                    <div className="flex items-center gap-[16px]">
-                      <div className="w-[40px] h-[40px] rounded-full bg-emerald-100 flex items-center justify-center">
-                        <CheckCircle2 size={20} className="text-emerald-600" />
-                      </div>
-                      <div>
-                        <h4 className="font-['Arimo',sans-serif] text-[15px] text-black font-medium mb-[2px]">
-                          All Stages Completed
-                        </h4>
-                        <p className="font-['Arimo',sans-serif] text-[13px] text-[#6b7280]">
-                          You have completed all stages. Wait for the recruiter to review and proceed.
-                        </p>
-                      </div>
-                    </div>
-                  ) : currentStage ? (
+                  {currentStage ? (
                     /* Current stage available */
                     <>
                       <div className="flex items-start justify-between mb-[12px]">
@@ -296,25 +275,32 @@ export function CandidateHomePage({
                       </div>
                     </>
                   ) : (
-                    /* No current stage — waiting */
-                    <div className="flex items-center gap-[16px]">
-                      <div className="w-[40px] h-[40px] rounded-full bg-gray-100 flex items-center justify-center">
+                    <div className="flex items-start gap-[16px]">
+                      <div className="w-[40px] h-[40px] shrink-0 rounded-full bg-gray-100 flex items-center justify-center">
                         <Clock size={20} className="text-gray-400" />
                       </div>
                       <div>
                         <h4 className="font-['Arimo',sans-serif] text-[15px] text-black font-medium mb-[2px]">
-                          Waiting for Next Stage
+                          {waiting.label}
                         </h4>
                         <p className="font-['Arimo',sans-serif] text-[13px] text-[#6b7280]">
-                          The recruiter has not opened the next stage yet. Check back later.
+                          {waiting.next}
                         </p>
+                        {outcome?.offer_status === 'sent' && (
+                          <Button
+                            onClick={() => navigate('/outcomes')}
+                            className="mt-[12px] bg-[#6366f1] hover:bg-[#5558e3] text-white h-[36px] px-[20px] rounded-[6px] text-[14px]"
+                          >
+                            Answer the offer
+                          </Button>
+                        )}
                       </div>
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* Development Testing Button */}
+              {import.meta.env.DEV && (
               <div className="mt-[24px] pt-[24px] border-t border-[#e5e7eb]">
                 <button
                   onClick={onOpenTestingPage}
@@ -326,11 +312,12 @@ export function CandidateHomePage({
                   </span>
                 </button>
               </div>
+              )}
             </div>
           </div>
 
           {/* Notification Center */}
-          <div className="col-span-1">
+          <div className="min-w-0">
             <div className="bg-white rounded-[12px] shadow-sm border border-[#e5e7eb] p-[24px]">
               <div className="flex items-center justify-between mb-[20px]">
                 <h2 className="font-['Arimo',sans-serif] text-[18px] text-black">
