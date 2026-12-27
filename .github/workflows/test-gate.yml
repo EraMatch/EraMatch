@@ -107,7 +107,7 @@ jobs:
 
       - name: Run access tests
         working-directory: ai-service
-        run: python -m pytest tests/test_service_auth.py --tb=short --no-header -q
+        run: python -m pytest tests/test_service_auth.py tests/test_model_test.py --tb=short --no-header -q
 
   # ─────────────────────────────────────────────────────────
   # Frontend builds — verify both portals compile

@@ -22,6 +22,7 @@ from app.api.v1.cv_ingestion import router as cv_ingestion_router
 from app.api.v1.webhooks import router as webhooks_router
 from app.routers.monitoring import router as monitoring_router
 from app.api.v1.live_interview_v2 import router as live_interview_v2_router
+from app.api.v1.technical_settings import internal_router, router as technical_settings_router
 
 router = APIRouter()
 
@@ -44,3 +45,5 @@ router.include_router(cv_ingestion_router, prefix="/ingestion", tags=["CV Ingest
 router.include_router(webhooks_router, prefix="/webhooks", tags=["Webhooks"])
 router.include_router(background_tasks_router)
 router.include_router(live_interview_v2_router, prefix="/live-interview-v2", tags=["Live Interview V2"])
+router.include_router(technical_settings_router)
+router.include_router(internal_router)

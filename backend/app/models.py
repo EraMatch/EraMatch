@@ -189,6 +189,7 @@ class UserPermission(BaseModel, table=True):
     can_manage_candidates: bool = Field(default=False)
     can_view_analytics: bool = Field(default=True)
     can_export_data: bool = Field(default=False)
+    technical_admin: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
     custom_permissions: dict = Field(default_factory=dict, sa_column=Column(JSONB))
 
 
@@ -1509,3 +1510,29 @@ class LoginAttempt(SQLModel, table=True):
     name: str = Field(max_length=255, index=True)
     ip: str = Field(default="", max_length=64)
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class AISetting(SQLModel, table=True):
+    """One section of an organization's AI settings. Keys are never stored."""
+
+    __tablename__ = "ai_settings"
+
+    organization_id: UUID = Field(foreign_key="organizations.organization_id", primary_key=True)
+    key: str = Field(primary_key=True, max_length=30)
+    value: dict = Field(sa_column=Column(JSONB, nullable=False))
+    updated_by: UUID = Field(foreign_key="organization_users.user_id")
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class AISettingChange(SQLModel, table=True):
+    """All settings before and after one change."""
+
+    __tablename__ = "ai_settings_history"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id", index=True)
+    action: str = Field(max_length=20)  # apply, rollback
+    before: dict = Field(sa_column=Column(JSONB, nullable=False))
+    after: dict = Field(sa_column=Column(JSONB, nullable=False))
+    updated_by: UUID = Field(foreign_key="organization_users.user_id")
+    updated_at: datetime = Field(default_factory=datetime.utcnow)

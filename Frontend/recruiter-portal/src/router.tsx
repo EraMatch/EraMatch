@@ -28,6 +28,7 @@ import { GroupPageShell } from './components/recruiter/groups/results/GroupPageS
 import { LandingPage } from './components/common/LandingPage';
 import { SuspectReviewWrapper } from './components/recruiter/candidates/SuspectReviewWrapper';
 import { RecruiterSettings } from './components/recruiter/settings/RecruiterSettings';
+import { AISettingsPage } from './components/recruiter/settings/AISettingsPage';
 import { SuspiciousActivityLog } from './components/recruiter/dashboard/SuspiciousActivityLog';
 import { BackgroundTasks } from './components/recruiter/dashboard/BackgroundTasks';
 import { ReviewRequests } from './components/recruiter/reviews/ReviewRequests';
@@ -533,6 +534,7 @@ export const router = createBrowserRouter([
                     return <RecruiterSettings userRole={userRole} />;
                 })(),
             },
+            { path: "ai-settings", element: <AISettingsPage /> },
             { path: "suspicious-activity", element: <SuspiciousActivityLog onBack={() => window.history.back()} /> },
             { path: "candidates/:candidateId", element: <CandidateProfileWrapper /> },
             { path: "candidates/:candidateId/qag-audit", element: <CandidateQAGAuditWrapper /> },

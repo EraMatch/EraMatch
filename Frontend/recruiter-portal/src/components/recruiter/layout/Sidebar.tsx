@@ -3,6 +3,7 @@ import { Home, Briefcase, Users, Settings, Bell, BookOpen, LogOut, ClipboardChec
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { api } from '../../../services/api';
 import { authService } from '../../../services/auth.service';
+import { aiSettingsService } from '../../../services/aiSettings.service';
 
 type SidebarTask = {
   id: string;
@@ -144,6 +145,11 @@ export function Sidebar() {
   }, [runningTasks]);
 
   const isBackgroundTasksRoute = location.pathname.startsWith('/recruiter/background-tasks');
+
+  const [canSetAI, setCanSetAI] = useState(false);
+  useEffect(() => {
+    aiSettingsService.access().then((r) => setCanSetAI(r.allowed)).catch(() => setCanSetAI(false));
+  }, []);
 
   const getLinkClass = (isActive: boolean) =>
     `w-12 h-12 rounded-xl flex items-center justify-center transition-colors ${isActive
@@ -330,6 +336,12 @@ export function Sidebar() {
               </div>
             )}
           </div>
+        )}
+
+        {canSetAI && (
+          <NavLink to="/recruiter/ai-settings" className={({ isActive }) => getLinkClass(isActive)} title="AI settings">
+            <Sparkles size={24} />
+          </NavLink>
         )}
 
         {/* Settings Button */}

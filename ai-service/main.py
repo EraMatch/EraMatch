@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from config import settings
-from routers import llm, custom, transcribe, evaluate, question_import, anomaly_detection, github_analysis, proctoring, cv_parsing, behavioral
+from routers import llm, custom, transcribe, evaluate, question_import, anomaly_detection, github_analysis, proctoring, cv_parsing, behavioral, model_test
 from service_auth import ensure_configured, require_proctoring_client, require_service
 
 logging.basicConfig(
@@ -42,6 +42,7 @@ SERVICE_ONLY = [Depends(require_service)]
 PROCTORING_CLIENT = [Depends(require_proctoring_client)]
 
 app.include_router(llm.router, prefix="/llm", tags=["LLM"], dependencies=SERVICE_ONLY)
+app.include_router(model_test.router, prefix="/model-test", tags=["Model Test"], dependencies=SERVICE_ONLY)
 app.include_router(transcribe.router, prefix="/transcribe", tags=["Transcription"], dependencies=SERVICE_ONLY)
 app.include_router(custom.router, prefix="/custom", tags=["Custom Models"], dependencies=SERVICE_ONLY)
 app.include_router(evaluate.router, prefix="/evaluate", tags=["Evaluation"], dependencies=SERVICE_ONLY)

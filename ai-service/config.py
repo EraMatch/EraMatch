@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     OLLAMA_HOST: str = "https://ollama.com"
     OLLAMA_LOCAL_HOST: str = "http://localhost:11434"
     OLLAMA_API_KEY: str = ""
+    NVIDIA_API_KEY: str = ""
+    NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
     OLLAMA_MODEL: str = "gemma3:4b-cloud"
     OLLAMA_QUESTION_IMPORT_MODEL: str = "gemma3:12b-cloud"
     OLLAMA_CV_PARSING_MODEL: str = "gemma3:12b-cloud"
