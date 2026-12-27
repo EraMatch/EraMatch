@@ -3,9 +3,10 @@
 These endpoints expose stable contracts while model integrations are still
 being productionized.
 """
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from config import settings
+from service_auth import WS_AUTH_PROTOCOL, require_service
 
 from services.proctoring import (
     REGISTRY,
@@ -26,6 +27,9 @@ from services.proctoring import (
 )
 
 router = APIRouter()
+
+# Session control and diagnostics are for our own services, not candidates.
+SERVICE_ONLY = [Depends(require_service)]
 
 
 class ProctoringSignalResponse(BaseModel):
@@ -106,7 +110,7 @@ class EmotionSignalRequest(BaseModel):
     frame_b64: str | None = None
 
 
-@router.get("/wiring-status")
+@router.get("/wiring-status", dependencies=SERVICE_ONLY)
 async def proctoring_wiring_status():
     return {
         "adapter_mode": "weighted_local_v1",
@@ -114,7 +118,7 @@ async def proctoring_wiring_status():
     }
 
 
-@router.get("/inference-readiness")
+@router.get("/inference-readiness", dependencies=SERVICE_ONLY)
 async def proctoring_inference_readiness():
     return inference_readiness()
 
@@ -351,7 +355,7 @@ async def browser_event(request: BrowserEventRequest):
     }
 
 
-@router.post("/trust-score")
+@router.post("/trust-score", dependencies=SERVICE_ONLY)
 async def trust_score(request: BaseModel = None, session_id: str = ""):
     """Get trust score from session state."""
     session = SESSION_MANAGER.get(session_id)
@@ -424,14 +428,14 @@ async def extract_encoding(request: FaceEncodingRequest):
 
 # --- Session management endpoints ---
 
-@router.post("/session/start")
+@router.post("/session/start", dependencies=SERVICE_ONLY)
 async def start_session(session_id: str):
     """Create a new proctoring session (call when exam starts)."""
     session = SESSION_MANAGER.get_or_create(session_id)
     return session.summary()
 
 
-@router.get("/session/{session_id}")
+@router.get("/session/{session_id}", dependencies=SERVICE_ONLY)
 async def get_session(session_id: str):
     """Get current session state."""
     session = SESSION_MANAGER.get(session_id)
@@ -440,7 +444,7 @@ async def get_session(session_id: str):
     return session.summary()
 
 
-@router.delete("/session/{session_id}")
+@router.delete("/session/{session_id}", dependencies=SERVICE_ONLY)
 async def end_session(session_id: str):
     """Destroy a proctoring session (call when exam ends)."""
     session = SESSION_MANAGER.get(session_id)
@@ -449,7 +453,7 @@ async def end_session(session_id: str):
     return {"destroyed": destroyed, "final_state": summary}
 
 
-@router.get("/sessions")
+@router.get("/sessions", dependencies=SERVICE_ONLY)
 async def list_sessions():
     """List all active proctoring sessions."""
     return {"active_count": SESSION_MANAGER.active_count(), "sessions": SESSION_MANAGER.list_sessions()}
@@ -461,7 +465,10 @@ async def audio_stream_ws(websocket: WebSocket, session_id: str):
     Continuous audio stream pipeline over WebSocket.
     Clients can stream raw PCM chunks to be analyzed in real-time.
     """
-    await websocket.accept()
+    offered = websocket.scope.get("subprotocols") or []
+    await websocket.accept(
+        subprotocol=WS_AUTH_PROTOCOL if WS_AUTH_PROTOCOL in offered else None
+    )
     session = SESSION_MANAGER.get_or_create(session_id)
     import time
     

@@ -14,6 +14,7 @@ from uuid import UUID
 import requests
 from sqlalchemy import func, select
 
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 from app.db.session import sync_session_factory
 from app.models import CVAnalysis, CandidateApplication, QAGProcessingJob
@@ -158,6 +159,7 @@ def extract_and_parse_cv(self, file_path: str, organization_id: str, position_id
         # Call ai-service async endpoint
         resp = requests.post(
             f"{AI_SERVICE_URL}/cv-parsing/parse-async",
+            headers=ai_service_headers(),
             json={
                 "cv_text": text,
                 "tenant_id": organization_id,

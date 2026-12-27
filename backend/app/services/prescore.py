@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from app.integrations.llm import get_llm
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "ai-service" / "prompts"
@@ -177,7 +178,7 @@ class PreScoreService:
                 payload["model"] = model
 
             async with httpx.AsyncClient(timeout=float(settings.PRESCORE_AI_SERVICE_TIMEOUT_SECONDS)) as client:
-                response = await client.post(url, json=payload)
+                response = await client.post(url, json=payload, headers=ai_service_headers())
                 response.raise_for_status()
                 data = response.json() if response.content else {}
 

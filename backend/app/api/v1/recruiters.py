@@ -375,6 +375,7 @@ async def generate_position_keywords(
     Called automatically when the technical recruiter approves QAG questions.
     """
     import httpx
+    from app.core.ai_service import ai_service_headers
     from app.core.config import settings
 
     service = RecruiterService(session, current_user)
@@ -390,7 +391,7 @@ async def generate_position_keywords(
 
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(ai_url, json=payload)
+            resp = await client.post(ai_url, json=payload, headers=ai_service_headers())
             resp.raise_for_status()
             kw_response = resp.json()
     except Exception as exc:
