@@ -3,12 +3,15 @@ from uuid import UUID
 
 from app.db.session import sync_session_factory
 from app.services.cv_ingestion import CVIngestionWorkerService
+from app.models import CVIngestionJob
 from worker.celery_app import celery_app
+from worker.jobs import run_once, schedule_is_due, single_flight
 
 logger = logging.getLogger(__name__)
 
 
 @celery_app.task(bind=True, name="cv_ingestion.process_zip")
+@run_once(CVIngestionJob)
 def process_zip_ingestion(self, job_id: str, organization_id: str, position_id: str, zip_content: str):
     """Processes an uploaded ZIP file of CVs using synchronous psycopg2."""
     logger.info(f"Starting ZIP ingestion task for job {job_id}")
@@ -26,6 +29,7 @@ def process_zip_ingestion(self, job_id: str, organization_id: str, position_id: 
 
 
 @celery_app.task(bind=True, name="cv_ingestion.process_pdf")
+@run_once(CVIngestionJob)
 def process_pdf_ingestion(self, job_id: str, organization_id: str, position_id: str, pdf_name: str, pdf_content: str):
     """Processes an uploaded single PDF file of CV using synchronous psycopg2."""
     logger.info(f"Starting PDF ingestion task for job {job_id}")
@@ -49,12 +53,16 @@ def process_pdf_ingestion(self, job_id: str, organization_id: str, position_id: 
 def run_drive_ingestion(self, schedule_id: str):
     """Executes a Google Drive ingestion using synchronous psycopg2."""
     logger.info(f"Starting Drive ingestion task for schedule {schedule_id}")
-    with sync_session_factory() as session:
-        try:
-            service = CVIngestionWorkerService(session)
-            service.run_drive_ingestion(UUID(schedule_id))
-        except Exception as e:
-            logger.exception(f"Drive ingestion task failed for schedule {schedule_id}: {e}")
+    with single_flight(f"drive:{schedule_id}") as free:
+        if not free or not schedule_is_due(schedule_id):
+            logger.info(f"Skipping repeated Drive run for schedule {schedule_id}")
+            return
+        with sync_session_factory() as session:
+            try:
+                service = CVIngestionWorkerService(session)
+                service.run_drive_ingestion(UUID(schedule_id))
+            except Exception as e:
+                logger.exception(f"Drive ingestion task failed for schedule {schedule_id}: {e}")
 
 
 @celery_app.task(name="cv_ingestion.recover_missed_schedules")

@@ -21,7 +21,9 @@ import requests
 
 from app.core.ai_service import ai_service_headers
 from app.core.config import settings
+from app.models import QuestionImportJob
 from worker.celery_app import celery_app
+from worker.jobs import run_once
 
 logger = logging.getLogger(__name__)
 
@@ -502,6 +504,7 @@ def call_ai_extract(raw_text: str) -> dict:
 # ─── Celery Task ─────────────────────────────────────────────────────────────
 
 @celery_app.task(bind=True, max_retries=2, default_retry_delay=10, name="question_import.run")
+@run_once(QuestionImportJob)
 def run_question_import(
     self,
     job_id: str,

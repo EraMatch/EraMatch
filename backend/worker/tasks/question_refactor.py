@@ -1,7 +1,8 @@
 import logging
 from uuid import UUID
 from worker.celery_app import celery_app
-from app.db.session import SessionLocal
+from app.db.session import sync_session_factory
+from worker.jobs import run_once
 from app.models import QuestionBank, QuestionImportJob
 from app.integrations.llm import get_llm
 import json
@@ -69,6 +70,7 @@ Provide your response strictly as JSON with the following schema:
 }
 
 @celery_app.task(name="worker.tasks.question_refactor.refactor_questions_batch")
+@run_once(QuestionImportJob)
 def refactor_questions_batch(job_id: str, question_ids_str: list[str], org_id: str, refactor_type: str = "all"):
     logger.info(f"Starting refactor for job {job_id}, {len(question_ids_str)} questions, type: {refactor_type}")
     llm = get_llm("ollama")
@@ -77,7 +79,7 @@ def refactor_questions_batch(job_id: str, question_ids_str: list[str], org_id: s
     prompt = PromptTemplate.from_template(prompt_template)
     chain = prompt | llm
 
-    with SessionLocal() as session:
+    with sync_session_factory() as session:
         job = session.get(QuestionImportJob, UUID(job_id))
         if not job:
             logger.error(f"Job {job_id} not found")
@@ -141,7 +143,8 @@ def refactor_questions_batch(job_id: str, question_ids_str: list[str], org_id: s
                 logger.error(f"Error processing question {qid_str}: {e}")
                 
         # Update Job
-        job.status = "completed"
+        job.status = "completed" if drafts else "failed"
+        job.error_message = None if drafts else "No question could be refactored."
         job.total_generated = success_count
         job.draft_questions = drafts
         session.add(job)

@@ -168,7 +168,8 @@ trap cleanup INT TERM EXIT
 
 # ── Services ─────────────────────────────────────────────────────────────────
 start_service "backend-api"      "source '$VENV_ACTIVATE' && cd '$ROOT_DIR/backend' && uvicorn app.main:app --reload --port 8000"
-start_service "celery-worker"    "source '$VENV_ACTIVATE' && cd '$ROOT_DIR/backend' && $CELERY_PREFIX celery -A worker.celery_app worker --loglevel=info $CELERY_POOL $CELERY_CONCURRENCY -n backend@%h"
+start_service "celery-worker"    "source '$VENV_ACTIVATE' && cd '$ROOT_DIR/backend' && $CELERY_PREFIX celery -A worker.celery_app worker --loglevel=info $CELERY_POOL $CELERY_CONCURRENCY -Q quick -B -s '$LOG_DIR/celerybeat-schedule' -n backend@%h"
+start_service "celery-slow-worker" "source '$VENV_ACTIVATE' && cd '$ROOT_DIR/backend' && $CELERY_PREFIX celery -A worker.celery_app worker --loglevel=info $CELERY_POOL --concurrency=2 -Q slow -n backend-slow@%h"
 start_service "ai-service"       "cd '$ROOT_DIR/ai-service' && uv run uvicorn main:app --reload --port 8001"
 start_service "ai-celery-worker" "cd '$ROOT_DIR/ai-service' && uv run celery -A worker.celery_app worker --loglevel=info --pool=solo -n ai@%h"
 start_service "livekit-worker"   "cd '$ROOT_DIR/ai-service' && uv run python livekit_worker/agent_server.py dev"
