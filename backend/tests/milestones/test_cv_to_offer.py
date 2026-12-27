@@ -119,6 +119,8 @@ async def test_from_cv_to_hired(portal, passwords, monkeypatch):
     # assessment
     assert await start("assessment") == 2
     for name, choice in (("Mariam Adel", 1), ("Omar Said", 0)):
+        terms = await portal.call(signed_in[name], "get", "/candidate/consent")
+        await portal.call(signed_in[name], "post", "/candidate/consent", json={"version": terms.json()["version"]})
         opened = await portal.call(
             signed_in[name], "post", "/assessment/start",
             json={"assessment_id": str(assessment.id), "stage_id": str(stages["assessment"].stage_id)},
