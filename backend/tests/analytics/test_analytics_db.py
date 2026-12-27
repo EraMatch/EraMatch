@@ -26,20 +26,6 @@ if not URL:
 
 NOW = datetime(2026, 6, 30, 12)
 
-# owned by the results stream, created here only so this module runs on its own
-CONTRACT = [
-    "ALTER TABLE candidate_pipeline_progress "
-    "ADD COLUMN IF NOT EXISTS grading_status varchar(20) NOT NULL DEFAULT 'not_started', "
-    "ADD COLUMN IF NOT EXISTS ai_score numeric, ADD COLUMN IF NOT EXISTS human_score numeric, "
-    "ADD COLUMN IF NOT EXISTS pass_mark numeric, ADD COLUMN IF NOT EXISTS grading_meta jsonb, "
-    "ADD COLUMN IF NOT EXISTS decision varchar(20) NOT NULL DEFAULT 'undecided', "
-    "ADD COLUMN IF NOT EXISTS decision_at timestamp, ADD COLUMN IF NOT EXISTS decision_sent_at timestamp",
-    "CREATE TABLE IF NOT EXISTS application_events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "
-    "organization_id uuid NOT NULL, application_id uuid NOT NULL, stage_id uuid, type varchar(40) NOT NULL, "
-    "from_value text, to_value text, reason text, actor_id uuid, actor_type varchar(10) NOT NULL, "
-    "created_at timestamp NOT NULL DEFAULT now())",
-]
-
 
 def days_ago(n):
     return NOW - timedelta(days=n)
@@ -50,8 +36,6 @@ async def session():
     engine = create_async_engine(URL.replace("postgresql://", "postgresql+asyncpg://"))
     async with engine.connect() as connection:
         transaction = await connection.begin()
-        for statement in CONTRACT:
-            await connection.execute(text(statement))
         async with AsyncSession(bind=connection, expire_on_commit=False) as session:
             yield session
         await transaction.rollback()
@@ -214,8 +198,8 @@ async def test_people_behind_a_number_with_their_last_change(session):
     assert stuck["people"][0]["last_change"] is None
 
     await session.execute(
-        text("INSERT INTO application_events (organization_id, application_id, type, actor_type, created_at) "
-             "VALUES (:o, :a, 'stage_opened', 'system', :t)"),
+        text("INSERT INTO application_events (id, organization_id, application_id, type, actor_type, created_at) "
+             "VALUES (gen_random_uuid(), :o, :a, 'stage_opened', 'system', :t)"),
         {"o": org.org.id, "a": stuck["people"][0]["application_id"], "t": days_ago(9)})
     stuck = await service.people("today", "stuck")
     assert stuck["people"][0]["last_change"]["by"] == "system"
