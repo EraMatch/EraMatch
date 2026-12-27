@@ -10,6 +10,7 @@ from app.schemas.live_interview_v2 import (
     DimensionSuggestionRequest, DimensionSuggestionResponse,
     AnchorGenerationRequest, BankGenerationRequest, FreezeResponse
 )
+from app.services import results
 from app.services.live_interview.rubric import (
     suggest_dimensions_service, generate_anchors_service,
     create_rubric_service, get_rubric_service, freeze_rubric_service
@@ -278,7 +279,7 @@ async def get_session_token(
             CandidateApplication.organization_id == current_candidate.organization_id,
             CandidateApplication.is_deleted == False,
             GroupStageConfig.stage_type == "live_interview",
-            GroupStageConfig.state == "active",
+            (GroupStageConfig.state == "active") | (CandidateStageProgress.extended_until > results.now()),
             CandidateStageProgress.status.in_(["unlocked", "in_progress"]),
         )
         .order_by(CandidateStageProgress.unlocked_at.desc().nullslast())

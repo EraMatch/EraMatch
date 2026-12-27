@@ -20,7 +20,7 @@ import logging
 import math
 import os
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -32,9 +32,9 @@ from app.models import (
     LiV2Rubric,
     LiV2Bank,
     LiV2Evaluation,
-    CandidateStageProgress,
     GroupStageConfig,
 )
+from app.services import results
 from app.integrations.llm import get_llm
 from app.core.config import settings
 
@@ -51,6 +51,22 @@ _FALLBACK_JUDGE_MODEL = settings.FALLBACK_JUDGE_MODEL or os.getenv("FALLBACK_JUD
 # =============================================================================
 
 
+class JudgeFailed(Exception):
+    """No usable answer from any model. The text is shown to recruiters."""
+
+
+def _read_score(value) -> float:
+    """A 1 to 3 rating. Anything else is a failed answer, not a low rating."""
+    score = float(value)
+    if not math.isfinite(score) or not 1 <= score <= 3:
+        raise ValueError("rating is not between 1 and 3")
+    return score
+
+
+def _anchor(score) -> str:
+    return "excellent" if score >= 2.5 else "proficient" if score >= 1.5 else "substandard"
+
+
 def _safe_int(value, default: int = 0) -> int:
     """Convert a value to int, returning default if conversion fails or value is NaN/Inf."""
     try:
@@ -59,28 +75,6 @@ def _safe_int(value, default: int = 0) -> int:
             return default
         return int(f)
     except (TypeError, ValueError):
-        return default
-
-
-def _clamp(value, low, high):
-    """Clamp a numeric value to [low, high]."""
-    try:
-        f = float(value)
-        if math.isnan(f) or math.isinf(f):
-            return low
-        return max(low, min(high, f))
-    except (TypeError, ValueError):
-        return low
-
-
-def _safe_decimal(value, default: Decimal = Decimal("0")) -> Decimal:
-    """Convert a value to Decimal, returning default if conversion fails."""
-    try:
-        d = Decimal(str(value))
-        if d.is_nan() or d.is_infinite():
-            return default
-        return d
-    except (InvalidOperation, TypeError, ValueError):
         return default
 
 
@@ -156,6 +150,10 @@ async def run_judge_pipeline(session_id: str):
         logger.error(
             f"[Judge] Pipeline failed for session {session_id}: {e}", exc_info=True
         )
+        reason = str(e) if isinstance(e, JudgeFailed) else "the interview could not be graded"
+        async for db in get_session():
+            await _record_failure(db, session_id, reason)
+            break
 
 
 async def _mock_judge_pipeline(db, session_id: str):
@@ -173,7 +171,7 @@ async def _mock_judge_pipeline(db, session_id: str):
 
     transcript = session.transcript or []
     if not transcript:
-        await _create_fail_evaluation(db, session, reason="Empty transcript (mock)")
+        await _record_failure(db, session_id, "the interview transcript is empty")
         return
 
     rubric_result = await db.execute(
@@ -296,8 +294,9 @@ async def _mock_judge_pipeline(db, session_id: str):
             dimension_results, dimensions
         )
 
-    verdict = _auto_verdict(overall_score_pct)
-    meets_criteria = overall_score_pct >= 60
+    pass_mark = await _pass_mark(db, session)
+    verdict = None if overall_score is None else _auto_verdict(overall_score * 100, pass_mark)
+    meets_criteria = None if overall_score is None else float(overall_score * 100) >= pass_mark
     confidence = _confidence_from_results(dimension_results)
 
     per_question_results_or_none = (
@@ -324,159 +323,49 @@ async def _mock_judge_pipeline(db, session_id: str):
         f"score={overall_score_pct}% verdict={verdict} confidence={confidence}"
     )
 
-    try:
-        stage_res = await db.execute(
-            select(GroupStageConfig).where(
-                GroupStageConfig.group_id == session.group_id,
-                GroupStageConfig.organization_id == session.organization_id,
-                GroupStageConfig.stage_type == "live_interview",
-            )
-        )
-        stage = stage_res.scalar_one_or_none()
-        if stage:
-            prog_res = await db.execute(
-                select(CandidateStageProgress).where(
-                    CandidateStageProgress.application_id == session.application_id,
-                    CandidateStageProgress.stage_id == stage.stage_id,
-                )
-            )
-            progress = prog_res.scalar_one_or_none()
-            if progress:
-                progress.status = "completed"
-                progress.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-                progress.score = Decimal(str(overall_score_pct))
-                progress.max_score = Decimal("100")
-                progress.passed = meets_criteria
-                db.add(progress)
-                await db.commit()
-        else:
-            logger.warning(
-                "[Judge-Mock] No live_interview stage for group=%s org=%s — trying org-wide lookup",
-                session.group_id,
-                session.organization_id,
-            )
-            fallback_stage_res = await db.execute(
-                select(GroupStageConfig).where(
-                    GroupStageConfig.organization_id == session.organization_id,
-                    GroupStageConfig.stage_type == "live_interview",
-                )
-            )
-            fallback_stage = fallback_stage_res.scalar_one_or_none()
-            if fallback_stage:
-                prog_res = await db.execute(
-                    select(CandidateStageProgress).where(
-                        CandidateStageProgress.application_id == session.application_id,
-                        CandidateStageProgress.stage_id == fallback_stage.stage_id,
-                    )
-                )
-                progress = prog_res.scalar_one_or_none()
-                if progress:
-                    progress.status = "completed"
-                    progress.completed_at = datetime.now(timezone.utc).replace(
-                        tzinfo=None
-                    )
-                    progress.score = Decimal(str(overall_score_pct))
-                    progress.max_score = Decimal("100")
-                    progress.passed = meets_criteria
-                    db.add(progress)
-                    await db.commit()
-                    logger.info(
-                        "[PROGRESS-MOCK-ORGFALLBACK] app=%s stage=%s status=completed score=%s",
-                        session.application_id,
-                        fallback_stage.stage_id,
-                        overall_score_pct,
-                    )
-    except Exception as e:
-        logger.error("[Judge-Mock] Failed to update pipeline progress: %s", e)
+    await _record_total(db, session, overall_score, dimension_results, dimensions, "mock")
 
 
-async def _create_fail_evaluation(db, session, reason: str):
-    """Create a minimal evaluation record marking the session as failed."""
-    try:
-        existing = await db.execute(
-            select(LiV2Evaluation).where(LiV2Evaluation.session_id == session.id)
+async def _live_stage(db, session) -> GroupStageConfig | None:
+    res = await db.execute(
+        select(GroupStageConfig).where(
+            GroupStageConfig.group_id == session.group_id,
+            GroupStageConfig.organization_id == session.organization_id,
+            GroupStageConfig.stage_type == "live_interview",
         )
-        evaluation = existing.scalar_one_or_none()
-        if not evaluation:
-            evaluation = LiV2Evaluation(
-                session_id=session.id,
-                organization_id=session.organization_id,
-            )
-        evaluation.overall_score = Decimal("0.0")
-        evaluation.overall_score_pct = 0
-        evaluation.auto_verdict = "fail"
-        evaluation.meets_criteria = False
-        evaluation.coverage_ratio = Decimal("0.0")
-        evaluation.dimension_scores = {}
-        evaluation.evaluation_confidence = "low"
-        evaluation.judge_model = "none"
-        evaluation.judged_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        db.add(evaluation)
-        await db.commit()
-        await db.refresh(evaluation)
+    )
+    return res.scalars().first()
 
-        stage_res = await db.execute(
-            select(GroupStageConfig).where(
-                GroupStageConfig.group_id == session.group_id,
-                GroupStageConfig.organization_id == session.organization_id,
-                GroupStageConfig.stage_type == "live_interview",
-            )
-        )
-        stage = stage_res.scalar_one_or_none()
-        if stage:
-            prog_res = await db.execute(
-                select(CandidateStageProgress).where(
-                    CandidateStageProgress.application_id == session.application_id,
-                    CandidateStageProgress.stage_id == stage.stage_id,
-                )
-            )
-            progress = prog_res.scalar_one_or_none()
-            if progress:
-                progress.status = "completed"
-                progress.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-                progress.score = Decimal("0")
-                progress.max_score = Decimal("100")
-                progress.passed = False
-                db.add(progress)
-                await db.commit()
-        else:
-            logger.warning(
-                "[PROGRESS-FAIL] No live_interview stage for group=%s org=%s — trying org-wide lookup",
-                session.group_id,
-                session.organization_id,
-            )
-            fallback_stage_res = await db.execute(
-                select(GroupStageConfig).where(
-                    GroupStageConfig.organization_id == session.organization_id,
-                    GroupStageConfig.stage_type == "live_interview",
-                )
-            )
-            fallback_stage = fallback_stage_res.scalar_one_or_none()
-            if fallback_stage:
-                prog_res = await db.execute(
-                    select(CandidateStageProgress).where(
-                        CandidateStageProgress.application_id == session.application_id,
-                        CandidateStageProgress.stage_id == fallback_stage.stage_id,
-                    )
-                )
-                progress = prog_res.scalar_one_or_none()
-                if progress:
-                    progress.status = "completed"
-                    progress.completed_at = datetime.now(timezone.utc).replace(
-                        tzinfo=None
-                    )
-                    progress.score = Decimal("0")
-                    progress.max_score = Decimal("100")
-                    progress.passed = False
-                    db.add(progress)
-                    await db.commit()
-                    logger.info(
-                        "[PROGRESS-FAIL-ORGFALLBACK] app=%s stage=%s status=completed score=0",
-                        session.application_id,
-                        fallback_stage.stage_id,
-                    )
-    except Exception as e:
-        logger.error("[Judge] Failed to create fail evaluation: %s", e, exc_info=True)
+
+async def _pass_mark(db, session) -> float:
+    stage = await _live_stage(db, session)
+    return await results.stage_pass_mark(db, stage) if stage else results.LIVE_PASS_MARK
+
+
+async def _record(db, session, status: str, score=None, error: str | None = None, meta: dict | None = None) -> None:
+    stage = await _live_stage(db, session)
+    if stage is None:
+        logger.error("[PROGRESS] No live_interview stage for group=%s", session.group_id)
+        return
+    await results.record_grading(db, session.application_id, stage.stage_id, status, score, error, meta)
+    await db.commit()
+
+
+async def _record_failure(db, session_id: str, reason: str) -> None:
+    """A failed judge leaves no score and no evaluation."""
+    res = await db.execute(select(LiV2Session).where(LiV2Session.id == session_id))
+    session = res.scalar_one_or_none()
+    if session:
+        await _record(db, session, "grading_failed", error=reason)
+
+
+async def _record_total(db, session, overall_score, dimension_results: dict, dimensions: list, model: str) -> None:
+    """Uses the exact average. Topics nobody asked about are left out and named."""
+    meta = {"model": model, "unasked": _unasked(dimension_results, dimensions)}
+    if overall_score is None:
+        await _record(db, session, "needs_review", error="no rubric topic was covered in the interview", meta=meta)
+    else:
+        await _record(db, session, "graded", overall_score * 100, meta=meta)
 
 
 async def _execute_pipeline(db, session_id: str):
@@ -489,14 +378,10 @@ async def _execute_pipeline(db, session_id: str):
     transcript = session.transcript or []
     if not transcript:
         logger.warning(
-            "[Judge] Empty transcript for session %s — creating fail evaluation",
+            "[Judge] Empty transcript for session %s",
             session_id,
         )
-        await _create_fail_evaluation(
-            db,
-            session,
-            reason="Empty transcript — no interview content to evaluate",
-        )
+        await _record_failure(db, session_id, "the interview transcript is empty")
         return
 
     if len(transcript) < 3:
@@ -511,13 +396,11 @@ async def _execute_pipeline(db, session_id: str):
     )
     rubric = rubric_result.scalar_one_or_none()
     if not rubric:
-        logger.error("[Judge] Rubric %s not found", session.rubric_id)
-        return
+        raise JudgeFailed("the interview rubric is missing")
 
     dimensions = rubric.dimensions or []
     if not dimensions:
-        logger.warning("[Judge] Rubric has no dimensions — skipping")
-        return
+        raise JudgeFailed("the interview rubric has no topics")
 
     bank_result = await db.execute(
         select(LiV2Bank).where(LiV2Bank.id == session.bank_id)
@@ -551,7 +434,7 @@ async def _execute_pipeline(db, session_id: str):
         llm, fallback_llm, transcript_text, dimensions, used_models=used_models
     )
     evidence_with_content = sum(
-        1 for v in evidence_blocks.values() if v and v != "No relevant content found."
+        1 for v in (evidence_blocks or {}).values() if v and v != "No relevant content found."
     )
     logger.info(
         "[JUDGE-P1] session=%s complete dimensions_with_evidence=%d",
@@ -606,6 +489,8 @@ async def _execute_pipeline(db, session_id: str):
             "[JUDGE-P2] session=%s no question evidence — falling back to dimension-level scoring",
             session_id,
         )
+        if evidence_blocks is None:
+            raise JudgeFailed("the grading models did not answer")
         dimension_results = await _phase_b_anchor_match(
             llm, fallback_llm, evidence_blocks, dimensions, used_models=used_models
         )
@@ -614,15 +499,16 @@ async def _execute_pipeline(db, session_id: str):
         )
 
     logger.info(
-        "[JUDGE-P3] session=%s score_pct=%d coverage=%.3f",
+        "[JUDGE-P3] session=%s score_pct=%s coverage=%.3f",
         session_id,
         overall_score_pct,
         float(coverage_ratio),
     )
 
     # --- Phase E: Verdict + Confidence ---
-    verdict = _auto_verdict(overall_score_pct)
-    meets_criteria = overall_score_pct >= 60
+    pass_mark = await _pass_mark(db, session)
+    verdict = None if overall_score is None else _auto_verdict(overall_score * 100, pass_mark)
+    meets_criteria = None if overall_score is None else float(overall_score * 100) >= pass_mark
     confidence = _confidence_from_results(dimension_results)
     logger.info(
         "[JUDGE-P4] session=%s verdict=%s meets_criteria=%s confidence=%s",
@@ -658,83 +544,7 @@ async def _execute_pipeline(db, session_id: str):
         f"score={overall_score_pct}% verdict={verdict} confidence={confidence}"
     )
 
-    # --- Update candidate_pipeline_progress → completed ---
-    try:
-        stage_res = await db.execute(
-            select(GroupStageConfig).where(
-                GroupStageConfig.group_id == session.group_id,
-                GroupStageConfig.organization_id == session.organization_id,
-                GroupStageConfig.stage_type == "live_interview",
-            )
-        )
-        stage = stage_res.scalar_one_or_none()
-        if stage:
-            prog_res = await db.execute(
-                select(CandidateStageProgress).where(
-                    CandidateStageProgress.application_id == session.application_id,
-                    CandidateStageProgress.stage_id == stage.stage_id,
-                )
-            )
-            progress = prog_res.scalar_one_or_none()
-            if progress:
-                progress.status = "completed"
-                progress.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-                progress.score = Decimal(str(overall_score_pct))
-                progress.max_score = Decimal("100")
-                progress.passed = meets_criteria
-                db.add(progress)
-                await db.commit()
-                logger.info(
-                    "[PROGRESS] app=%s stage=%s status=completed score=%s",
-                    session.application_id,
-                    stage.stage_id,
-                    overall_score_pct,
-                )
-            else:
-                logger.warning(
-                    "[PROGRESS] No candidate_pipeline_progress row for app=%s stage=%s",
-                    session.application_id,
-                    stage.stage_id,
-                )
-        else:
-            logger.warning(
-                "[PROGRESS] No live_interview stage found for group=%s org=%s — trying org-wide lookup",
-                session.group_id,
-                session.organization_id,
-            )
-            fallback_stage_res = await db.execute(
-                select(GroupStageConfig).where(
-                    GroupStageConfig.organization_id == session.organization_id,
-                    GroupStageConfig.stage_type == "live_interview",
-                )
-            )
-            fallback_stage = fallback_stage_res.scalar_one_or_none()
-            if fallback_stage:
-                prog_res = await db.execute(
-                    select(CandidateStageProgress).where(
-                        CandidateStageProgress.application_id == session.application_id,
-                        CandidateStageProgress.stage_id == fallback_stage.stage_id,
-                    )
-                )
-                progress = prog_res.scalar_one_or_none()
-                if progress:
-                    progress.status = "completed"
-                    progress.completed_at = datetime.now(timezone.utc).replace(
-                        tzinfo=None
-                    )
-                    progress.score = Decimal(str(overall_score_pct))
-                    progress.max_score = Decimal("100")
-                    progress.passed = meets_criteria
-                    db.add(progress)
-                    await db.commit()
-                    logger.info(
-                        "[PROGRESS-ORGFALLBACK] app=%s stage=%s status=completed score=%s",
-                        session.application_id,
-                        fallback_stage.stage_id,
-                        overall_score_pct,
-                    )
-    except Exception as e:
-        logger.error("[PROGRESS] Failed to update pipeline progress after judge: %s", e)
+    await _record_total(db, session, overall_score, dimension_results, dimensions, judge_model)
 
 
 # =============================================================================
@@ -748,7 +558,7 @@ async def _phase_a_segmentation(
     transcript_text: str,
     dimensions: list[dict],
     used_models: set[str] | None = None,
-) -> dict:
+) -> dict | None:
     dimension_list = "\n".join(
         f"- {d.get('dimension_id', d.get('name', ''))}: {d.get('name', '')}"
         for d in dimensions
@@ -796,11 +606,11 @@ Respond ONLY with valid JSON in this exact format:
             return parsed
         except Exception as fallback_exc:
             logger.warning(
-                "[JUDGE-P1] both LLMs failed (primary=%s, fallback=%s) — using empty evidence",
+                "[JUDGE-P1] both LLMs failed (primary=%s, fallback=%s)",
                 primary_exc,
                 fallback_exc,
             )
-            return {d.get("dimension_id", d.get("name", "")): "" for d in dimensions}
+            return None
 
 
 # =============================================================================
@@ -930,7 +740,7 @@ async def _phase_b_question(
         dim_id = d.get("dimension_id", d.get("name", ""))
         dim_by_id[dim_id] = d
 
-    results = []
+    scored = []
     for qe in question_evidence:
         dim_id = qe["dimension_id"]
         dim = dim_by_id.get(dim_id, {})
@@ -1003,21 +813,8 @@ Respond ONLY with valid JSON:
             parsed = json.loads(raw)
             if used_models is not None:
                 used_models.add(_JUDGE_MODEL)
-            result_base["question_score"] = _clamp(
-                float(parsed.get("question_score", 1.0)), 1.0, 3.0
-            )
-            result_base["anchor_matched"] = parsed.get("anchor_matched", "substandard")
-            if result_base["anchor_matched"] not in (
-                "substandard",
-                "proficient",
-                "excellent",
-            ):
-                logger.warning(
-                    "[JUDGE-P2-Q] pillar %s invalid anchor '%s' — defaulting to substandard",
-                    qe["pillar_idx"],
-                    result_base["anchor_matched"],
-                )
-                result_base["anchor_matched"] = "substandard"
+            result_base["question_score"] = _read_score(parsed.get("question_score"))
+            result_base["anchor_matched"] = _anchor(result_base["question_score"])
             result_base["reasoning"] = parsed.get("reasoning", "")
             result_base["cited_quote"] = parsed.get("cited_quote", "")
             raw_sub_criteria = parsed.get("sub_criteria_scores", [])
@@ -1040,18 +837,8 @@ Respond ONLY with valid JSON:
                     .strip()
                 )
                 parsed = json.loads(raw)
-                result_base["question_score"] = _clamp(
-                    float(parsed.get("question_score", 1.0)), 1.0, 3.0
-                )
-                result_base["anchor_matched"] = parsed.get(
-                    "anchor_matched", "substandard"
-                )
-                if result_base["anchor_matched"] not in (
-                    "substandard",
-                    "proficient",
-                    "excellent",
-                ):
-                    result_base["anchor_matched"] = "substandard"
+                result_base["question_score"] = _read_score(parsed.get("question_score"))
+                result_base["anchor_matched"] = _anchor(result_base["question_score"])
                 result_base["reasoning"] = parsed.get("reasoning", "")
                 result_base["cited_quote"] = parsed.get("cited_quote", "")
                 raw_sub_criteria = parsed.get("sub_criteria_scores", [])
@@ -1064,24 +851,12 @@ Respond ONLY with valid JSON:
                     "[JUDGE-P2-Q] pillar %s fallback succeeded", qe["pillar_idx"]
                 )
             except Exception as fallback_exc:
-                logger.warning(
-                    "[JUDGE-P2-Q] pillar %s both LLMs failed — defaulting to substandard",
-                    qe["pillar_idx"],
-                )
-                result_base["question_score"] = 1.0
-                result_base["anchor_matched"] = "substandard"
-                result_base["reasoning"] = (
-                    f"Evaluation failed (primary: {primary_exc}; fallback: {fallback_exc})"
-                )
-                result_base["cited_quote"] = ""
-                result_base["sub_criteria"] = [
-                    {"name": sc, "score": 1, "covered": False, "cited_quote": ""}
-                    for sc in sub_criteria
-                ]
+                logger.warning("[JUDGE-P2-Q] pillar %s both LLMs failed", qe["pillar_idx"])
+                raise JudgeFailed("the grading models gave no usable answer") from fallback_exc
 
-        results.append(result_base)
+        scored.append(result_base)
 
-    return results
+    return scored
 
 
 # =============================================================================
@@ -1100,7 +875,7 @@ async def _phase_b_anchor_match(
     Dimension-level scoring (legacy fallback).
     For each dimension, compare extracted evidence vs behavioral anchors.
     """
-    results = {}
+    scored = {}
 
     for dim in dimensions:
         dim_id = dim.get("dimension_id", dim.get("name", ""))
@@ -1109,14 +884,7 @@ async def _phase_b_anchor_match(
         weight = float(dim.get("weight", 1.0 / len(dimensions)))
 
         if not evidence or evidence == "No relevant content found.":
-            results[dim_id] = {
-                "score": 1,
-                "anchor_matched": "substandard",
-                "cited_quote": "",
-                "reasoning": "No relevant evidence found in the interview transcript.",
-                "weight": weight,
-                "dimension_name": dim.get("name", dim_id),
-            }
+            # nothing about this topic in the interview: left out of the total and named
             continue
 
         prompt = f"""You are a structured interview judge. Evaluate the candidate's performance on ONE competency dimension.
@@ -1158,17 +926,11 @@ Respond ONLY with valid JSON:
             parsed = json.loads(raw)
             if used_models is not None:
                 used_models.add(_JUDGE_MODEL)
-            score_val = _safe_int(parsed.get("score"), default=1)
-            parsed["score"] = max(1, min(3, score_val))
-            if parsed.get("anchor_matched") not in (
-                "substandard",
-                "proficient",
-                "excellent",
-            ):
-                parsed["anchor_matched"] = "substandard"
+            parsed["score"] = int(_read_score(parsed.get("score")))
+            parsed["anchor_matched"] = _anchor(parsed["score"])
             parsed["weight"] = weight
             parsed["dimension_name"] = dim.get("name", dim_id)
-            results[dim_id] = parsed
+            scored[dim_id] = parsed
         except Exception as primary_exc:
             logger.warning(
                 "[JUDGE-P2] dimension %s primary failed: %s — trying fallback",
@@ -1185,37 +947,19 @@ Respond ONLY with valid JSON:
                     .strip()
                 )
                 parsed = json.loads(raw)
-                score_val = _safe_int(parsed.get("score"), default=1)
-                parsed["score"] = max(1, min(3, score_val))
-                if parsed.get("anchor_matched") not in (
-                    "substandard",
-                    "proficient",
-                    "excellent",
-                ):
-                    parsed["anchor_matched"] = "substandard"
+                parsed["score"] = int(_read_score(parsed.get("score")))
+                parsed["anchor_matched"] = _anchor(parsed["score"])
                 parsed["weight"] = weight
                 parsed["dimension_name"] = dim.get("name", dim_id)
-                results[dim_id] = parsed
+                scored[dim_id] = parsed
                 if used_models is not None:
                     used_models.add(_FALLBACK_JUDGE_MODEL)
                 logger.info("[JUDGE-P2] dimension %s fallback succeeded", dim_id)
             except Exception as fallback_exc:
-                logger.warning(
-                    "[JUDGE-P2] dimension %s both LLMs failed (primary=%s, fallback=%s) — defaulting to substandard",
-                    dim_id,
-                    primary_exc,
-                    fallback_exc,
-                )
-                results[dim_id] = {
-                    "score": 1,
-                    "anchor_matched": "substandard",
-                    "cited_quote": "",
-                    "reasoning": f"Evaluation failed (primary: {primary_exc}; fallback: {fallback_exc})",
-                    "weight": weight,
-                    "dimension_name": dim.get("name", dim_id),
-                }
+                logger.warning("[JUDGE-P2] dimension %s both LLMs failed", dim_id)
+                raise JudgeFailed("the grading models gave no usable answer") from fallback_exc
 
-    return results
+    return scored
 
 
 # =============================================================================
@@ -1225,161 +969,69 @@ Respond ONLY with valid JSON:
 
 def _phase_c_score_with_questions(
     per_question_results: list[dict], dimensions: list[dict]
-) -> tuple[int, Decimal, Decimal, dict]:
+) -> tuple[int | None, Decimal | None, Decimal, dict]:
     """
-    Aggregate per-question scores into dimension scores, then weighted overall.
+    Average the questions of each dimension, then weight the dimensions.
 
-    For each dimension:
-      dimension_score = avg(q.question_score for q in dimension_questions) / 3 * 100
-    Overall: weighted average of dimension_score * dimension_weight.
-    Coverage: fraction of dimensions with at least one proficient/excellent question.
-
-    Returns (overall_pct, overall_raw, coverage_ratio, dimension_results_dict).
+    A dimension without a question is left out, so it can not lower the score.
+    Returns (overall_pct, overall_raw, coverage_ratio, dimension_results).
     """
-    score_map = {1: Decimal("0"), 2: Decimal("0.5"), 3: Decimal("1")}
-    dim_by_id = {d.get("dimension_id", d.get("name", "")): d for d in dimensions}
-
     dim_questions: dict[str, list] = {}
     for qr in per_question_results:
-        dim_id = qr.get("dimension_id", "")
-        dim_questions.setdefault(dim_id, []).append(qr)
+        dim_questions.setdefault(qr.get("dimension_id", ""), []).append(qr)
 
     dimension_results = {}
-
     for dim in dimensions:
         dim_id = dim.get("dimension_id", dim.get("name", ""))
-        dim_name = dim.get("name", dim_id)
-        weight = Decimal(str(dim.get("weight", 1.0 / max(len(dimensions), 1))))
-        anchors = dim.get("anchors", {})
         questions = dim_questions.get(dim_id, [])
-
         if not questions:
-            dimension_results[dim_id] = {
-                "score": 1,
-                "anchor_matched": "substandard",
-                "cited_quote": "",
-                "reasoning": "No questions were asked for this dimension.",
-                "weight": float(weight),
-                "dimension_name": dim_name,
-            }
             continue
-
-        avg_q_score = sum(
-            Decimal(str(_clamp(q.get("question_score", 1.0), 1.0, 3.0)))
-            for q in questions
-        ) / Decimal(str(len(questions)))
-        normalized_pct = int(
-            ((avg_q_score - Decimal("1")) / Decimal("2")) * Decimal("100")
-        )
-
-        if avg_q_score >= Decimal("2.5"):
-            anchor = "excellent"
-            dim_score = 3
-        elif avg_q_score >= Decimal("1.5"):
-            anchor = "proficient"
-            dim_score = 2
-        else:
-            anchor = "substandard"
-            dim_score = 1
-
-        all_cited = []
-        all_reasoning = []
-        for q in questions:
-            if q.get("cited_quote"):
-                all_cited.append(q["cited_quote"])
-            if q.get("reasoning"):
-                all_reasoning.append(
-                    f"[{q.get('question_text', 'Q')[:60]}]: {q['reasoning']}"
-                )
-
+        average = sum(Decimal(str(q["question_score"])) for q in questions) / len(questions)
+        quotes = [q["cited_quote"] for q in questions if q.get("cited_quote")]
+        reasons = [
+            f"[{q.get('question_text', 'Q')[:60]}]: {q['reasoning']}" for q in questions if q.get("reasoning")
+        ]
+        anchor = _anchor(average)
         dimension_results[dim_id] = {
-            "score": dim_score,
+            # the level is only a label, the total uses the average
+            "score": {"substandard": 1, "proficient": 2, "excellent": 3}[anchor],
+            "average": float(round(average, 6)),
             "anchor_matched": anchor,
-            "cited_quote": all_cited[0] if all_cited else "",
-            "reasoning": "; ".join(all_reasoning) if all_reasoning else "",
-            "weight": float(weight),
-            "dimension_name": dim_name,
+            "cited_quote": quotes[0] if quotes else "",
+            "reasoning": "; ".join(reasons),
+            "weight": float(dim.get("weight", 1.0 / max(len(dimensions), 1))),
+            "dimension_name": dim.get("name", dim_id),
         }
-
-    total_weight = Decimal("0")
-    weighted_sum = Decimal("0")
-    covered_dimensions = 0
-
-    for dim_id, result in dimension_results.items():
-        weight = Decimal(str(result.get("weight", 0.0)))
-        raw_score = _safe_int(result.get("score", 1), default=1)
-        normalized = score_map.get(raw_score, Decimal("0"))
-
-        weighted_sum += normalized * weight
-        total_weight += weight
-        if result.get("anchor_matched") in ("proficient", "excellent"):
-            covered_dimensions += 1
-
-    if total_weight == 0:
-        return 0, Decimal("0.0"), Decimal("0.0"), dimension_results
-
-    if abs(total_weight - Decimal("1")) > Decimal("0.05"):
-        logger.warning(
-            "[JUDGE-P3] Dimension weights sum to %s (expected ~1.0) — normalizing",
-            total_weight,
-        )
-
-    overall_raw = weighted_sum / total_weight
-    overall_pct = int(overall_raw * Decimal("100"))
-    coverage_ratio = Decimal(
-        str(round(covered_dimensions / max(len(dimension_results), 1), 3))
-    )
-
-    return (
-        overall_pct,
-        overall_raw.quantize(Decimal("0.0001")),
-        coverage_ratio,
-        dimension_results,
-    )
+    return *_phase_c_score(dimension_results, dimensions), dimension_results
 
 
 def _phase_c_score(
     dimension_results: dict, dimensions: list[dict]
-) -> tuple[int, Decimal, Decimal]:
-    """
-    Legacy dimension-level weighted score.
-    dimension score: 1-3 (maps to 0%, 50%, 100%)
-    """
-    if not dimension_results:
-        return 0, Decimal("0.0"), Decimal("0.0")
-
-    score_map = {1: Decimal("0"), 2: Decimal("0.5"), 3: Decimal("1")}
-
+) -> tuple[int | None, Decimal | None, Decimal]:
+    """Weighted average on the 1 to 3 scale, as 0 to 100: 1 is 0, 2 is 50, 3 is 100."""
     total_weight = Decimal("0")
     weighted_sum = Decimal("0")
-    covered_dimensions = 0
-
-    for dim_id, result in dimension_results.items():
+    covered = 0
+    for result in dimension_results.values():
         weight = Decimal(str(result.get("weight", 0.0)))
-        raw_score = _safe_int(result.get("score", 1), default=1)
-        normalized = score_map.get(raw_score, Decimal("0"))
-
-        weighted_sum += normalized * weight
+        rating = Decimal(str(result.get("average", result["score"])))
+        weighted_sum += (rating - 1) / 2 * weight
         total_weight += weight
-        if result.get("anchor_matched") in ("proficient", "excellent"):
-            covered_dimensions += 1
+        covered += result.get("anchor_matched") in ("proficient", "excellent")
 
     if total_weight == 0:
-        return 0, Decimal("0.0"), Decimal("0.0")
+        return None, None, Decimal("0.0")
+    overall = (weighted_sum / total_weight).quantize(Decimal("0.0001"))
+    coverage = Decimal(str(round(covered / max(len(dimensions), 1), 3)))
+    return int(overall * 100), overall, coverage
 
-    if abs(total_weight - Decimal("1")) > Decimal("0.05"):
-        logger.warning(
-            "[JUDGE-P3] Dimension weights sum to %s (expected ~1.0) — normalizing",
-            total_weight,
-        )
 
-    overall_raw = weighted_sum / total_weight
-    overall_pct = int(overall_raw * Decimal("100"))
-    coverage_ratio = Decimal(
-        str(round(covered_dimensions / max(len(dimension_results), 1), 3))
-    )
-
-    return overall_pct, overall_raw.quantize(Decimal("0.0001")), coverage_ratio
+def _unasked(dimension_results: dict, dimensions: list[dict]) -> list[str]:
+    return [
+        d.get("name") or d.get("dimension_id", "")
+        for d in dimensions
+        if d.get("dimension_id", d.get("name", "")) not in dimension_results
+    ]
 
 
 # =============================================================================
@@ -1387,19 +1039,12 @@ def _phase_c_score(
 # =============================================================================
 
 
-def _auto_verdict(score_pct) -> str:
-    if isinstance(score_pct, Decimal):
-        score_pct = int(score_pct)
-    else:
-        score_pct = _safe_int(score_pct, default=0)
-    if score_pct >= 80:
-        return "strong_pass"
-    elif score_pct >= 60:
-        return "pass"
-    elif score_pct >= 40:
-        return "borderline"
-    else:
-        return "fail"
+def _auto_verdict(score_pct, pass_mark: float = 60) -> str:
+    """A label around the pass mark, so it can not disagree with it."""
+    score = float(score_pct)
+    if score < pass_mark:
+        return "borderline" if score >= pass_mark - 20 else "fail"
+    return "strong_pass" if score >= max(80, pass_mark) else "pass"
 
 
 def _confidence_from_results(dimension_results: dict) -> str:
@@ -1423,11 +1068,11 @@ async def _upsert_evaluation(
     db,
     session,
     dimension_results: dict,
-    overall_score: Decimal,
-    overall_score_pct: int,
+    overall_score: Decimal | None,
+    overall_score_pct: int | None,
     coverage_ratio: Decimal,
-    verdict: str,
-    meets_criteria: bool,
+    verdict: str | None,
+    meets_criteria: bool | None,
     confidence: str,
     per_question_results: Optional[list] = None,
     transcript: Optional[list[dict]] = None,

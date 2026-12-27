@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 from sqlmodel import select, func
 
+from app.services import results
 from app.models import (
     LiV2Session,
     LiV2Bank,
@@ -94,7 +95,7 @@ async def generate_session_token_service(
             GroupStageConfig.group_id == group_id,
             GroupStageConfig.organization_id == organization_id,
             GroupStageConfig.stage_type == "live_interview",
-            GroupStageConfig.state == "active",
+            GroupStageConfig.state.in_(["active", "closed"]),
         )
     )
     live_stage = stage_res.scalar_one_or_none()
@@ -108,6 +109,9 @@ async def generate_session_token_service(
         )
     )
     stage_progress = progress_res.scalar_one_or_none()
+    extra_time = stage_progress and stage_progress.extended_until and stage_progress.extended_until > results.now()
+    if live_stage.state != "active" and not extra_time:
+        raise BadRequestException("Live interview stage is not active yet.")
     if not stage_progress or stage_progress.status not in ("unlocked", "in_progress"):
         raise BadRequestException(
             "Live interview stage is not unlocked for this candidate."
@@ -197,12 +201,7 @@ async def generate_session_token_service(
 
     # --- 4b. Update candidate_pipeline_progress → in_progress ----------
     try:
-        stage_progress.status = "in_progress"
-        if not stage_progress.started_at:
-            stage_progress.started_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        stage_progress.session_id = session.id
-        stage_progress.session_type = "live_interview"
-        db.add(stage_progress)
+        await results.mark_started(db, application_id, live_stage.stage_id, session.id, "live_interview")
         await db.commit()
         logger.info(
             "[PROGRESS] app=%s stage=%s status=in_progress",

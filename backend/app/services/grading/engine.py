@@ -111,6 +111,20 @@ class GradeResult:
         }
 
 
+def stage_meta(gradings: list[dict], needs_review: bool = False) -> dict:
+    """What a whole stage says about its grading, from the saved grading of each answer."""
+    gradings = [g or {} for g in gradings]
+    meta = {
+        "model": ", ".join(sorted({m for g in gradings for m in g.get("models") or []})),
+        "prompt_version": next((g["prompt_version"] for g in gradings if g.get("prompt_version")), None),
+        "checks": [g.get("checks") or [] for g in gradings],
+        "language": overall_language(g.get("language") for g in gradings),
+    }
+    if needs_review:
+        meta["review_reason"] = stage_reason(g.get("reason") for g in gradings)
+    return meta
+
+
 def validate_checks(checks: list) -> list[dict]:
     if not isinstance(checks, list) or not MIN_CHECKS <= len(checks) <= MAX_CHECKS:
         raise ValueError(f"use {MIN_CHECKS} to {MAX_CHECKS} checks")

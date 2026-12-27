@@ -16,6 +16,7 @@ from app.api.v1.candidate_assessment import router as candidate_assessment_route
 from app.api.v1.debug import router as debug_router
 from app.api.v1.groups import router as groups_router
 from app.api.v1.grading_checks import router as grading_checks_router
+from app.api.v1.results import router as results_router
 from app.api.v1.assessments import router as assessments_router
 from app.api.v1.questions import router as questions_router
 from app.api.v1.background_tasks import router as background_tasks_router
@@ -42,6 +43,7 @@ router.include_router(debug_router)
 router.include_router(monitoring_router)
 router.include_router(groups_router)
 router.include_router(grading_checks_router)
+router.include_router(results_router)
 router.include_router(assessments_router)
 router.include_router(questions_router, prefix="/questions", tags=["Questions"])
 router.include_router(cv_ingestion_router, prefix="/ingestion", tags=["CV Ingestion"])

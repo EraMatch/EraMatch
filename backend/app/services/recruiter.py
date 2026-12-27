@@ -8,7 +8,7 @@ from datetime import datetime, timezone, timedelta
 from sqlalchemy import text
 from app.services import position_versions
 from app.core.ai_service import ai_service_headers
-from app.core.exceptions import NotFoundException, UnauthorizedException
+from app.core.exceptions import BadRequestException, NotFoundException, UnauthorizedException
 from app.core.config import settings
 from pathlib import Path
 
@@ -1563,7 +1563,10 @@ class RecruiterService:
         if not application:
             raise NotFoundException("Application not found")
         
-        if data.status is not None:
+        if data.status is not None and data.status != application.status:
+            # decisions need a stage, a reason and a history, so they go through the results api
+            if application.group_id or data.status not in ("applied", "screening", "withdrawn"):
+                raise BadRequestException("Decide on this candidate from the group results")
             application.status = data.status
         if data.group_id is not None:
             application.group_id = data.group_id
