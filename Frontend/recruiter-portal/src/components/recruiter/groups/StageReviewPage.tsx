@@ -5,6 +5,7 @@ import {
     ArrowRight, Ban, Clock, Archive, MessageSquare, Shield, AlertTriangle,
     ChevronDown, X, Sparkles, SlidersHorizontal, Eye
 } from 'lucide-react';
+import { stageScore, finishedStage } from './results/recruiterMath';
 import { motion, AnimatePresence } from 'motion/react';
 
 // ─── Types ───────────────────────────────────────────────────────────
@@ -98,19 +99,11 @@ export function StageReviewPage({
 
     // ─── Helpers ─────────────────────────────────────────────────────
 
-    const getScore = (c: CandidateData) =>
-        stageId === 'assessment' ? c.assessmentScore
-            : stageId === 'ai-interview' ? c.aiInterviewScore
-                : stageId === 'live-interview' ? (c.liveInterviewScore || 0)
-                    : Math.max(c.assessmentScore, c.aiInterviewScore || 0, c.liveInterviewScore || 0);
+    const getScore = (c: CandidateData) => stageScore(c, stageId);
 
     // ─── Calculated stats ────────────────────────────────────────────
 
-    const completedCandidates = candidates.filter(c => {
-        if (stageId === 'assessment') return c.assessment === 'completed';
-        if (stageId === 'ai-interview') return c.aiInterview === 'completed';
-        return false;
-    });
+    const completedCandidates = candidates.filter(c => finishedStage(c, stageId));
 
     const averageScore = completedCandidates.length > 0
         ? completedCandidates.reduce((sum, c) => sum + getScore(c), 0) / completedCandidates.length
