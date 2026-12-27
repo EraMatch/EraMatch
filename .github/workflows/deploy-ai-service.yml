@@ -1,0 +1,70 @@
+name: Deploy AI service
+
+# push only: pull requests, including ones from forks, never get the modal token
+on:
+  push:
+    branches: [dev-sprint-9]
+    paths:
+      - "ai-service/**"
+      - ".github/workflows/deploy-ai-service.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-ai-service
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'EraMatch/EraMatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MODAL_APP: eramatch-ai-service
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Modal
+        run: pip install --quiet "modal==1.7.1"
+
+      - name: Deploy
+        id: deploy
+        working-directory: ai-service
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: modal deploy modal_app.py
+
+      - name: Health check
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          url=$(python -c "import modal; print(modal.Function.from_name('$MODAL_APP', 'web').get_web_url())")
+          for attempt in $(seq 1 20); do
+            if curl --fail --silent --max-time 60 "$url/health"; then
+              exit 0
+            fi
+            echo "attempt $attempt failed, waiting"
+            sleep 10
+          done
+          exit 1
+
+      - name: Roll back
+        if: failure() && steps.deploy.outcome == 'success'
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          PREVIOUS: ${{ github.event.before }}
+        run: |
+          # modal rollback needs a paid plan, so fall back to redeploying the previous commit
+          modal app rollback "$MODAL_APP" && exit 0
+          git checkout "$PREVIOUS" -- ai-service
+          cd ai-service && modal deploy modal_app.py

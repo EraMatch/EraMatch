@@ -83,6 +83,11 @@ class Settings(BaseSettings):
     WEBHOOK_SECRET: str = ""  # required, same value as in ai-service/.env
     GITHUB_TOKEN: str = ""
 
+    # candidate code only runs in this sandbox; empty means code is not run
+    CODE_RUNNER_BACKEND: str = ""  # "modal"
+    MODAL_TOKEN_ID: str = ""
+    MODAL_TOKEN_SECRET: str = ""
+
     # Google Drive Integration
     GOOGLE_SERVICE_ACCOUNT_FILE: str = "credentials.json"
 

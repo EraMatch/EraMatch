@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from fastapi.responses import PlainTextResponse
 
 from app.api.v1.router import router as api_v1_router
+from app.core import ai_status
 from app.core.ai_service import get_service_key
 from app.core.config import check_required_settings, settings
 from app.core.media import SignedStaticFiles
@@ -38,6 +39,7 @@ async def lifespan(app: FastAPI):
     check_required_settings(settings)
     get_service_key()
     await init_db()
+    ai_status.wake()
     yield
     # Shutdown
     logger.info(f"Shutting down {settings.PROJECT_NAME}...")
@@ -107,6 +109,12 @@ app.mount("/static", SignedStaticFiles(directory=static_dir), name="static")
 async def health_check():
     """Health check endpoint."""
     return {"status": "healthy", "service": settings.PROJECT_NAME}
+
+
+@app.get("/health/ai", tags=["Health"])
+async def ai_health():
+    """Whether the AI service is warming, ready or down."""
+    return {"status": ai_status.status()}
 
 
 @app.get("/metrics", tags=["Observability"], response_class=PlainTextResponse)

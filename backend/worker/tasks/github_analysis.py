@@ -20,7 +20,9 @@ import requests
 
 from app.core.ai_service import ai_service_headers
 from app.core.config import settings
+from app.models import GitHubAnalysisJob
 from worker.celery_app import celery_app
+from worker.jobs import run_once
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +249,7 @@ def _update_cv_analysis_profile(conn, candidate_id: str, org_id: str, payload: d
 
 
 @celery_app.task(bind=True, max_retries=2, default_retry_delay=10, name="github_analysis.run")
+@run_once(GitHubAnalysisJob)
 def run_github_analysis(
     self,
     job_id: str,

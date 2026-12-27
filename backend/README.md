@@ -44,7 +44,8 @@ cp .env.example .env
 uv run uvicorn app.main:app --reload
 
 # Run Celery worker (separate terminal)
-uv run celery -A worker.celery_app worker --loglevel=info
+uv run celery -A worker.celery_app worker --loglevel=info -Q quick -B -n backend@%h
+uv run celery -A worker.celery_app worker --loglevel=info -Q slow -n backend-slow@%h
 ```
 
 ### 5. Verify
