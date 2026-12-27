@@ -168,7 +168,7 @@ export function CandidateHomePage({
                       {projectName}
                     </p>
                   </div>
-                  <div className={`h-[28px] px-[12px] rounded-full ${sc.bg} border ${sc.border} flex items-center`}>
+                  <div className={`h-[28px] shrink-0 whitespace-nowrap px-[12px] rounded-full ${sc.bg} border ${sc.border} flex items-center`}>
                     <span className={`font-['Arimo',sans-serif] text-[12px] ${sc.text} font-medium`}>
                       {overallStatus}
                     </span>
