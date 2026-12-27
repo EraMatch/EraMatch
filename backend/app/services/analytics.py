@@ -250,7 +250,7 @@ def admin_view(data, now, start, end):
             reasons.append("no HR recruiter assigned")
         if reasons:
             at_risk.append(metric(
-                f"risk:{position['id']}", position["title"], "; ".join(reasons), {i: "" for i in mine},
+                f"risk:{position['id']}", position["title"], "Applications in an open position that has stopped moving.", {i: "" for i in mine},
                 note="; ".join(reasons), position_id=str(position["id"]),
             ))
     at_risk.sort(key=lambda m: m["label"])
