@@ -27,16 +27,16 @@ import os
 from uuid import UUID, uuid4
 import asyncio
 import time as time_module
-import httpx
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
 from fastapi import UploadFile, File, Form
-from sqlalchemy import text, bindparam
+from sqlalchemy import select, text, bindparam
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import UUID as pgUUID, JSONB
 from app.schemas.candidate_questions import CandidateQuestion, CandidateSection
 from app.api.deps import CurrentCandidate, DbSession
-from app.core.ai_service import ai_service_headers
+from app.models import CandidateStageProgress
+from app.services import results
 from app.core.config import settings
 from app.core.integrity_metrics import integrity_metrics
 from app.services.grading import assessment as essay_grading
@@ -130,10 +130,6 @@ class SubmitAssessmentRequest(BaseModel):
 
 class SubmitAssessmentResponse(BaseModel):
     """Response after submitting assessment."""
-    total_score: float
-    max_score: int
-    percentage: float
-    passed: bool
     message: str
 
 
@@ -462,56 +458,18 @@ async def get_assessment_config(
             raise HTTPException(status_code=400, detail="Assessment already completed")
 
         if fallback_row.get("progress_id") is None:
-            await session.execute(
-                text("""
-                    INSERT INTO candidate_pipeline_progress (
-                        progress_id,
-                        application_id,
-                        stage_id,
-                        status,
-                        session_type,
-                        unlocked_at,
-                        started_at
-                    ) VALUES (
-                        :progress_id,
-                        :application_id,
-                        :stage_id,
-                        'in_progress',
-                        'assessment',
-                        :now_ts,
-                        :now_ts
-                    )
-                """).bindparams(
-                    bindparam("progress_id", type_=pgUUID(as_uuid=True)),
-                    bindparam("application_id", type_=pgUUID(as_uuid=True)),
-                    bindparam("stage_id", type_=pgUUID(as_uuid=True)),
-                ),
-                {
-                    "progress_id": uuid4(),
-                    "application_id": fallback_row["application_id"],
-                    "stage_id": fallback_row["stage_id"],
-                    "now_ts": now,
-                },
+            session.add(
+                CandidateStageProgress(
+                    application_id=fallback_row["application_id"],
+                    stage_id=fallback_row["stage_id"],
+                    status="unlocked",
+                )
             )
-            await session.commit()
-        elif existing_status in {"locked", "not_started", "unlocked", ""}:
-            await session.execute(
-                text("""
-                    UPDATE candidate_pipeline_progress
-                    SET status = 'in_progress',
-                        session_type = 'assessment',
-                        unlocked_at = COALESCE(unlocked_at, :now_ts),
-                        started_at = COALESCE(started_at, :now_ts)
-                    WHERE progress_id = :progress_id
-                """).bindparams(
-                    bindparam("progress_id", type_=pgUUID(as_uuid=True)),
-                ),
-                {
-                    "progress_id": fallback_row["progress_id"],
-                    "now_ts": now,
-                },
-            )
-            await session.commit()
+            await session.flush()
+        await results.mark_started(
+            session, fallback_row["application_id"], fallback_row["stage_id"], session_type="assessment"
+        )
+        await session.commit()
 
         row = {
             "assessment_id": fallback_row["assessment_id"],
@@ -729,6 +687,13 @@ async def upload_assessment_recording(
     }
 
 
+def _extra_seconds(extended_until: datetime | None) -> int:
+    """Seconds left of the extra time a recruiter gave."""
+    if extended_until is None:
+        return 0
+    return int((extended_until - results.now()).total_seconds())
+
+
 async def _start_assessment_session_impl(
     request: StartAssessmentRequest,
     candidate: CurrentCandidate,
@@ -737,7 +702,8 @@ async def _start_assessment_session_impl(
     # 1. Verify candidate owns this stage
     verify = await session.execute(
         text("""
-            SELECT cpp.progress_id, cpp.status, cpp.session_id, ca.application_id, ca.organization_id
+            SELECT cpp.progress_id, cpp.status, cpp.session_id, cpp.extended_until,
+                   ca.application_id, ca.organization_id
             FROM candidate_pipeline_progress cpp
             JOIN candidate_applications ca
                 ON cpp.application_id = ca.application_id
@@ -887,7 +853,7 @@ async def _start_assessment_session_impl(
 
             # Calculate remaining seconds
             elapsed = (datetime.now(timezone.utc) - started_at.replace(tzinfo=timezone.utc)).total_seconds()
-            remaining = max(0, int(duration_minutes * 60 - elapsed))
+            remaining = max(0, int(duration_minutes * 60 - elapsed), _extra_seconds(progress["extended_until"]))
 
             # Fetch saved answers for this session
             answers_result = await session.execute(
@@ -1263,22 +1229,7 @@ async def _start_assessment_session_impl(
     )
 
     # 6. Update candidate_pipeline_progress to in_progress
-    await session.execute(
-        text("""
-            UPDATE candidate_pipeline_progress
-            SET status = 'in_progress',
-                session_id = :session_id,
-                started_at = NOW()
-            WHERE progress_id = :progress_id
-        """).bindparams(
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-            bindparam("progress_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "session_id": session_id,
-            "progress_id": progress["progress_id"],
-        }
-    )
+    await results.mark_started(session, application_id, UUID(request.stage_id), session_id, "assessment")
 
     await session.commit()
 
@@ -2108,9 +2059,10 @@ async def assessment_heartbeat(
     if oa["started_at"]:
         dur = await session.execute(
             text("""
-                SELECT a.duration_minutes 
+                SELECT a.duration_minutes, cpp.extended_until
                 FROM ongoing_assessments oa
                 JOIN assessments a ON oa.assessment_id = a.assessment_id
+                LEFT JOIN candidate_pipeline_progress cpp ON cpp.session_id = oa.session_id
                 WHERE oa.session_id = :session_id
             """).bindparams(
                 bindparam("session_id", type_=pgUUID(as_uuid=True)),
@@ -2121,7 +2073,8 @@ async def assessment_heartbeat(
         duration_minutes = dur_row["duration_minutes"] if dur_row else 60
         
         elapsed = (datetime.now(timezone.utc) - oa["started_at"].replace(tzinfo=timezone.utc)).total_seconds()
-        remaining_seconds = max(0, int(duration_minutes * 60 - elapsed))
+        extended_until = dur_row["extended_until"] if dur_row else None
+        remaining_seconds = max(0, int(duration_minutes * 60 - elapsed), _extra_seconds(extended_until))
     
     # Get answered count
     count_result = await session.execute(
@@ -2409,6 +2362,11 @@ async def run_tests(
 
 # auto grading
 
+def _ungraded(state: str, error: str) -> dict:
+    """Saved with an answer that has no points: grading_failed can be retried, needs_review waits for a person."""
+    return {"grading_status": state, "grading_error": error}
+
+
 async def auto_grade_answers(session_id: UUID, db_session):
     """
     Grade all ungraded essay and coding answers for a session.
@@ -2497,9 +2455,10 @@ async def auto_grade_answers(session_id: UUID, db_session):
                 points_earned = float(points_max) if is_correct else 0.0
                 feedback_data = {"is_correct": is_correct}
             else:
-                points_earned = 0.0
-                feedback_data = {"ai_feedback": "Could not determine correct answer for MCQ."}
-            logger.info(f"[auto_grade] MCQ {answer_id}: correct={points_earned > 0}, pts={points_earned}/{points_max}")
+                # no answer is zero, a question without a key needs a person
+                points_earned = 0.0 if selected is None else None
+                feedback_data = {} if selected is None else _ungraded("needs_review", "the question has no correct answer saved")
+            logger.info(f"[auto_grade] MCQ {answer_id}: pts={points_earned}/{points_max}")
 
         # ── ESSAY GRADING (approved checks) ────────────────────────────
         elif q_type == "essay":
@@ -2585,6 +2544,13 @@ async def auto_grade_answers(session_id: UUID, db_session):
     return essay_results
 
 
+async def _stage_is_shut(session, session_id: UUID) -> bool:
+    res = await session.execute(
+        select(CandidateStageProgress.grading_status).where(CandidateStageProgress.session_id == session_id)
+    )
+    return res.scalars().first() == "not_completed"
+
+
 async def finalize_expired_assessment_session(session, session_id: UUID) -> None:
     """Auto-finalize an expired session using the same scoring flow as normal submit."""
     verify = await session.execute(
@@ -2604,197 +2570,45 @@ async def finalize_expired_assessment_session(session, session_id: UUID) -> None
     if not oa or oa["status"] == "completed":
         return
 
-    essay_results = []
-    try:
-        essay_results = await auto_grade_answers(session_id, session)
-    except Exception as exc:
-        logger.error("Auto-grading during expiration finalize failed (non-fatal): %s", exc)
+    await _close_attempt(session, session_id, oa["started_at"])
+    await session.commit()
+    await _background_grade_session(session_id)
 
-    score_result = await session.execute(
-        text("""
-            SELECT
-                COALESCE(SUM(CASE WHEN points_earned IS NOT NULL THEN points_earned ELSE 0 END), 0) as total_earned,
-                COALESCE(SUM(points_max), 0) as total_max
-            FROM candidate_answers
-            WHERE session_id = :session_id
-        """).bindparams(
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {"session_id": session_id},
-    )
-    scores = score_result.mappings().first()
-    total_earned = float(scores["total_earned"])
-    total_max = int(oa["max_points"] or scores["total_max"] or 0)
 
-    assess = await session.execute(
-        text("SELECT passing_score FROM assessments WHERE assessment_id = :id").bindparams(
-            bindparam("id", type_=pgUUID(as_uuid=True)),
-        ),
-        {"id": oa["assessment_id"]},
-    )
-    assess_row = assess.mappings().first()
-    passing_score = float(assess_row["passing_score"]) if assess_row else 60.0
-
-    percentage = (total_earned / total_max * 100) if total_max > 0 else 0
-    passed = percentage >= passing_score
-    if await essay_grading.pending_answers(session, session_id):
-        percentage = passed = None
-
-    started_at = oa["started_at"]
+async def _close_attempt(session, session_id: UUID, started_at: datetime | None) -> None:
+    """The candidate is done. The score comes later, when every answer is graded."""
     if started_at and started_at.tzinfo is None:
         started_at = started_at.replace(tzinfo=timezone.utc)
-    submit_time = datetime.now(timezone.utc)
-    time_spent = int((submit_time - started_at).total_seconds()) if started_at else 0
-
+    time_spent = int((datetime.now(timezone.utc) - started_at).total_seconds()) if started_at else 0
     await session.execute(
         text("""
             UPDATE ongoing_assessments
             SET status = 'completed',
                 submitted_at = NOW(),
                 time_spent_seconds = :time_spent,
-                total_score = :total_score,
-                total_points = :total_earned,
-                max_points = :max_points
+                max_points = COALESCE(NULLIF(max_points, 0), (
+                    SELECT SUM(points_max) FROM candidate_answers WHERE session_id = :session_id
+                ), 0)
             WHERE session_id = :session_id
-        """).bindparams(
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "time_spent": time_spent,
-            "total_score": percentage,
-            "total_earned": int(total_earned),
-            "max_points": total_max,
-            "session_id": session_id,
-        },
+        """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
+        {"time_spent": time_spent, "session_id": session_id},
     )
-
-    await session.execute(
-        text("""
-            UPDATE candidate_pipeline_progress
-            SET status = 'completed',
-                score = :score,
-                max_score = :max_score,
-                passed = :passed,
-                completed_at = NOW()
-            WHERE application_id = :application_id
-              AND (session_id = :session_id OR session_id IS NULL)
-              AND stage_id IN (
-                  SELECT gps.stage_id
-                  FROM group_pipeline_stages gps
-                  WHERE gps.config_id = :assessment_id
-                    AND gps.stage_type = 'assessment'
-              )
-        """).bindparams(
-            bindparam("application_id", type_=pgUUID(as_uuid=True)),
-            bindparam("assessment_id", type_=pgUUID(as_uuid=True)),
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "score": percentage,
-            "max_score": total_max,
-            "passed": passed,
-            "application_id": oa["application_id"],
-            "assessment_id": oa["assessment_id"],
-            "session_id": session_id,
-        },
-    )
-
-    _log_integrity_metric(
-        "assessment_auto_expired_finalized",
-        session_id=str(session_id),
-        application_id=str(oa["application_id"]),
-        percentage=percentage,
-        passed=passed,
-        time_spent_seconds=time_spent,
-    )
-
-    await session.commit()
+    await results.record_assessment(session, session_id, finished=False)
 
 
 async def _background_grade_session(session_id: UUID) -> None:
-    """Background task: grade all answers then update the final score on the session."""
+    """Grade all answers, then record the total or the failure."""
     async with async_session_factory() as db:
         try:
-            essay_results = await auto_grade_answers(session_id, db)
-
-            score_result = await db.execute(
-                text("""
-                    SELECT
-                        COALESCE(SUM(CASE WHEN points_earned IS NOT NULL THEN points_earned ELSE 0 END), 0) as total_earned,
-                        COALESCE(SUM(points_max), 0) as total_max
-                    FROM candidate_answers
-                    WHERE session_id = :session_id
-                """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
-                {"session_id": session_id},
-            )
-            scores = score_result.mappings().first()
-
-            oa_result = await db.execute(
-                text("""
-                    SELECT oa.max_points, oa.assessment_id, oa.application_id, a.passing_score
-                    FROM ongoing_assessments oa
-                    JOIN assessments a ON a.assessment_id = oa.assessment_id
-                    WHERE oa.session_id = :session_id
-                """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
-                {"session_id": session_id},
-            )
-            oa = oa_result.mappings().first()
-            if not oa:
-                return
-
-            total_earned = float(scores["total_earned"])
-            total_max = int(oa["max_points"] or scores["total_max"] or 0)
-            passing_score = float(oa["passing_score"] or 60.0)
-            percentage = (total_earned / total_max * 100) if total_max > 0 else 0
-            passed = percentage >= passing_score
-
-            if await essay_grading.pending_answers(db, session_id):
-                # no partial score: a person finishes it first
-                status = await essay_grading.report(db, session_id, essay_results)
-                await db.commit()
-                logger.info(f"[auto_grade] Session {session_id}: {status}")
-                return
-
-            await db.execute(
-                text("""
-                    UPDATE ongoing_assessments
-                    SET total_score = :percentage, total_points = :total_earned
-                    WHERE session_id = :session_id
-                """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
-                {"percentage": percentage, "total_earned": int(total_earned), "session_id": session_id},
-            )
-
-            await db.execute(
-                text("""
-                    UPDATE candidate_pipeline_progress
-                    SET score = :score, max_score = :max_score, passed = :passed
-                    WHERE application_id = :application_id
-                      AND (session_id = :session_id OR session_id IS NULL)
-                      AND stage_id IN (
-                          SELECT gps.stage_id FROM group_pipeline_stages gps
-                          WHERE gps.config_id = :assessment_id AND gps.stage_type = 'assessment'
-                      )
-                """).bindparams(
-                    bindparam("application_id", type_=pgUUID(as_uuid=True)),
-                    bindparam("assessment_id", type_=pgUUID(as_uuid=True)),
-                    bindparam("session_id", type_=pgUUID(as_uuid=True)),
-                ),
-                {
-                    "score": percentage,
-                    "max_score": total_max,
-                    "passed": passed,
-                    "application_id": oa["application_id"],
-                    "assessment_id": oa["assessment_id"],
-                    "session_id": session_id,
-                },
-            )
-
-            await essay_grading.report(db, session_id, essay_results, percentage)
+            await auto_grade_answers(session_id, db)
             await db.commit()
-            logger.info(f"[auto_grade] Finished grading session {session_id}: {percentage:.1f}%")
         except Exception as exc:
+            # answers without points make the attempt grading_failed below
             logger.error(f"[auto_grade] Background grading failed for session {session_id}: {exc}")
             await db.rollback()
+        status = await results.record_assessment(db, session_id, finished=True)
+        await db.commit()
+        logger.info(f"[auto_grade] Finished session {session_id}: {status}")
 
 
 @router.post("/submit", response_model=SubmitAssessmentResponse)
@@ -2832,99 +2646,11 @@ async def submit_assessment(
     if oa["status"] == "completed":
         raise HTTPException(status_code=400, detail="Assessment already submitted")
 
-    # 2. Calculate total score (grading runs in background after response)
-    score_result = await session.execute(
-        text("""
-            SELECT
-                COALESCE(SUM(CASE WHEN points_earned IS NOT NULL THEN points_earned ELSE 0 END), 0) as total_earned,
-                COALESCE(SUM(points_max), 0) as total_max
-            FROM candidate_answers
-            WHERE session_id = :session_id
-        """).bindparams(
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {"session_id": UUID(request.session_id)}
-    )
-    scores = score_result.mappings().first()
-    total_earned = float(scores["total_earned"])
-    total_max = int(oa["max_points"] or scores["total_max"] or 0)
+    if await _stage_is_shut(session, UUID(request.session_id)):
+        raise HTTPException(status_code=400, detail="This stage is closed")
 
-    submit_time = datetime.now(timezone.utc)
-    started_at = oa["started_at"]
-    if started_at and started_at.tzinfo is None:
-        from datetime import timezone as tz
-        started_at = started_at.replace(tzinfo=tz.utc)
-    time_spent = int((submit_time - started_at).total_seconds()) if started_at else 0
-
-    # 3. Get passing score
-    assess = await session.execute(
-        text("SELECT passing_score FROM assessments WHERE assessment_id = :id").bindparams(
-            bindparam("id", type_=pgUUID(as_uuid=True)),
-        ),
-        {"id": oa["assessment_id"]}
-    )
-    assess_row = assess.mappings().first()
-    passing_score = float(assess_row["passing_score"]) if assess_row else 60.0
-
-    percentage = (total_earned / total_max * 100) if total_max > 0 else 0
-    passed = percentage >= passing_score
-    # essays still to grade: store no score yet
-    pending = await essay_grading.pending_answers(session, UUID(request.session_id))
-
-    # 4. Update ongoing_assessments
-    await session.execute(
-        text("""
-            UPDATE ongoing_assessments
-            SET status = 'completed',
-                submitted_at = NOW(),
-                time_spent_seconds = :time_spent,
-                total_score = :total_score,
-                total_points = :total_earned,
-                max_points = :max_points
-            WHERE session_id = :session_id
-        """).bindparams(
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "time_spent": time_spent,
-            "total_score": None if pending else percentage,
-            "total_earned": int(total_earned),
-            "max_points": total_max,
-            "session_id": UUID(request.session_id),
-        }
-    )
-
-    # 5. Update candidate_pipeline_progress to 'completed'
-    await session.execute(
-        text("""
-            UPDATE candidate_pipeline_progress
-            SET status = 'completed',
-                score = :score,
-                max_score = :max_score,
-                passed = :passed,
-                completed_at = NOW()
-            WHERE application_id = :application_id
-              AND (session_id = :session_id OR session_id IS NULL)
-              AND stage_id IN (
-                  SELECT gps.stage_id 
-                  FROM group_pipeline_stages gps
-                  WHERE gps.config_id = :assessment_id
-                    AND gps.stage_type = 'assessment'
-              )
-        """).bindparams(
-            bindparam("application_id", type_=pgUUID(as_uuid=True)),
-            bindparam("assessment_id", type_=pgUUID(as_uuid=True)),
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "score": None if pending else percentage,
-            "max_score": total_max,
-            "passed": None if pending else passed,
-            "application_id": oa["application_id"],
-            "assessment_id": oa["assessment_id"],
-            "session_id": UUID(request.session_id),
-        }
-    )
+    # 2. Close the attempt (grading runs in background after response)
+    await _close_attempt(session, UUID(request.session_id), oa["started_at"])
 
     # NOTE: Stage transitions are recruiter-controlled.
     # The recruiter opens/closes stages for the group. Candidates only get
@@ -2935,10 +2661,4 @@ async def submit_assessment(
     # Grade essays/coding in the background — recordings are compressed when they upload.
     background_tasks.add_task(_background_grade_session, UUID(request.session_id))
 
-    return SubmitAssessmentResponse(
-        total_score=total_earned,
-        max_score=total_max,
-        percentage=round(percentage, 2),
-        passed=passed,
-        message="Assessment submitted successfully!" if passed or pending else "Assessment submitted. You did not meet the passing score.",
-    )
+    return SubmitAssessmentResponse(message="Assessment submitted.")
