@@ -7,8 +7,9 @@ from sqlalchemy import text
 from typing import List
 from pydantic import BaseModel
 from datetime import datetime
+from uuid import UUID
 
-from app.api.deps import DbSession, CurrentCandidate
+from app.api.deps import DbSession, RecruiterUser
 
 router = APIRouter(prefix="/interview/monitoring", tags=["monitoring"])
 
@@ -45,7 +46,7 @@ class CandidateProgressDTO(BaseModel):
 
 
 @router.get("/candidates", response_model=List[CandidateProgressDTO])
-async def get_candidates_progress(session: DbSession):
+async def get_candidates_progress(session: DbSession, current_user: RecruiterUser):
     """Get only candidates who have actual interview responses - real data only."""
 
     result = await session.execute(
@@ -62,6 +63,7 @@ async def get_candidates_progress(session: DbSession):
                 JOIN candidate_applications ca ON oi.application_id = ca.application_id
                 JOIN candidate_profiles cp ON ca.candidate_id = cp.candidate_id
                 WHERE (cp.is_deleted = false OR cp.is_deleted IS NULL)
+                  AND cp.organization_id = :org
                 ORDER BY cp.candidate_id, COALESCE(oi.completed_at, oi.started_at) DESC NULLS LAST
             )
             SELECT
@@ -92,7 +94,8 @@ async def get_candidates_progress(session: DbSession):
                OR (SELECT COUNT(*) FROM interview_responses ir WHERE ir.session_id = ls.session_id) > 0
             ORDER BY ls.last_updated DESC NULLS LAST
             LIMIT 50
-        """)
+        """),
+        {"org": current_user.organization_id},
     )
     rows = result.fetchall()
 
@@ -112,7 +115,7 @@ async def get_candidates_progress(session: DbSession):
 
 
 @router.get("/responses/{candidate_id}", response_model=List[InterviewResponseDTO])
-async def get_candidate_responses(candidate_id: str, session: DbSession):
+async def get_candidate_responses(candidate_id: UUID, session: DbSession, current_user: RecruiterUser):
     """Get all interview responses for a specific candidate - using cloud schema."""
     
     result = await session.execute(
@@ -134,9 +137,10 @@ async def get_candidate_responses(candidate_id: str, session: DbSession):
             JOIN candidate_applications ca ON oi.application_id = ca.application_id
             JOIN candidate_profiles cp ON ca.candidate_id = cp.candidate_id
             WHERE cp.candidate_id = :candidate_id
+              AND cp.organization_id = :org
             ORDER BY ir.question_order ASC
         """),
-        {"candidate_id": candidate_id}
+        {"candidate_id": candidate_id, "org": current_user.organization_id}
     )
     rows = result.fetchall()
     
@@ -195,7 +199,7 @@ class AssessmentAnswerDTO(BaseModel):
 
 
 @router.get("/assessment-candidates", response_model=List[AssessmentCandidateDTO])
-async def get_assessment_candidates_progress(session: DbSession):
+async def get_assessment_candidates_progress(session: DbSession, current_user: RecruiterUser):
     """Get candidates who have actual assessment activity (answered questions)."""
 
     result = await session.execute(
@@ -246,9 +250,11 @@ async def get_assessment_candidates_progress(session: DbSession):
             JOIN candidate_profiles cp ON ls.candidate_id = cp.candidate_id
             JOIN assessments a ON ls.assessment_id = a.assessment_id
             WHERE (cp.is_deleted = false OR cp.is_deleted IS NULL)
+              AND cp.organization_id = :org
             ORDER BY COALESCE(ls.submitted_at, ls.started_at) DESC NULLS LAST
             LIMIT 50
-        """)
+        """),
+        {"org": current_user.organization_id},
     )
     rows = result.mappings().all()
 
@@ -272,7 +278,7 @@ async def get_assessment_candidates_progress(session: DbSession):
 
 
 @router.get("/assessment-responses/{candidate_id}", response_model=List[AssessmentAnswerDTO])
-async def get_assessment_responses(candidate_id: str, session: DbSession):
+async def get_assessment_responses(candidate_id: UUID, session: DbSession, current_user: RecruiterUser):
     """Get assessment answers for a specific candidate — only from their latest session."""
 
     result = await session.execute(
@@ -282,6 +288,7 @@ async def get_assessment_responses(candidate_id: str, session: DbSession):
                 FROM ongoing_assessments oa
                 JOIN candidate_applications ca ON oa.application_id = ca.application_id
                 WHERE ca.candidate_id = :candidate_id
+                  AND ca.organization_id = :org
                 ORDER BY COALESCE(oa.submitted_at, oa.started_at) DESC NULLS LAST
                 LIMIT 1
             ),
@@ -315,7 +322,7 @@ async def get_assessment_responses(candidate_id: str, session: DbSession):
             JOIN question_bank qb ON la.question_id = qb.question_id
             ORDER BY la.answered_at ASC
         """),
-        {"candidate_id": candidate_id}
+        {"candidate_id": candidate_id, "org": current_user.organization_id},
     )
     rows = result.mappings().all()
 

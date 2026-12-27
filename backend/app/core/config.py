@@ -18,7 +18,7 @@ class Settings(BaseSettings):
 
     PROJECT_NAME: str = "EraMatch"
     API_V1_STR: str = "/api/v1"
-    DEBUG: bool = True
+    DEBUG: bool = False  # turns on developer routes, development only
     BACKEND_CORS_ORIGINS: list[str] = [
         "http://localhost:5173",
         "http://localhost:5174",

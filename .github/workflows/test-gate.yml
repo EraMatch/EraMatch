@@ -81,7 +81,7 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/postgres
           MIGRATION_TEST_SERVER: postgresql://test:test@localhost:5432
-        run: python -m pytest tests/migrations --tb=short --no-header -q
+        run: python -m pytest tests/migrations tests/access --tb=short --no-header -q
 
   # ─────────────────────────────────────────────────────────
   # AI service access rules — only the light dependencies, no ML models
