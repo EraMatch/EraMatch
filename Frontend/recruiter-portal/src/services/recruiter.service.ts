@@ -300,6 +300,39 @@ export const recruiterService = {
         });
     },
 
+    updateQuestionBank: async (questionId: string, data: any) =>
+        fetchAPI<any>(`/questions/bank/${questionId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        }),
+
+    approveQuestion: async (questionId: string) =>
+        fetchAPI<any>(`/questions/bank/${questionId}/approve`, { method: 'POST' }),
+
+    regenerateQuestion: async (questionId: string, note: string) =>
+        fetchAPI<any>(`/questions/bank/${questionId}/regenerate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ note })
+        }),
+
+    planBankQuestions: async (data: { position_id: string; types: string[]; levels: string[]; language: string; code_language: string }) =>
+        fetchAPI<any>('/questions/bank/plan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        }),
+
+    generateBankQuestions: async (positionId: string, cells: any[]) =>
+        fetchAPI<{ job_id: string; total: number }>('/questions/bank/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ position_id: positionId, cells })
+        }),
+
+    getBankGeneration: async (jobId: string) => fetchAPI<any>(`/questions/bank/generation/${jobId}`),
+
     toggleQuestionFavorite: async (questionId: string) => fetchAPI(`/questions/bank/${questionId}/favorite`, { method: 'POST' }),
 
     deleteQuestionBank: async (questionId: string) => fetchAPI(`/questions/bank/${questionId}`, { method: 'DELETE' }),

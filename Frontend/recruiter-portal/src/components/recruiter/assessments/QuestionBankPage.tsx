@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Search, Plus, Filter, BookOpen, Code as CodeIcon, Database, Globe, Cpu, ArrowLeft, Edit2, Trash2, Copy, Star, Clock, ChevronDown, Download, Upload, Tag, FileText, CheckCircle, XCircle, Sparkles, Inbox, Eye, AlertTriangle } from 'lucide-react';
 import { api } from '../../../services/api';
-import { useQuestionBank, useImportJobs, useCreateQuestion, useDeleteQuestion, useToggleQuestionFavorite, useDeleteImportJob } from '../../../hooks/questionBank/useQuestionBank';
+import { useQuestionBank, useImportJobs, useCreateQuestion, useDeleteQuestion, useToggleQuestionFavorite, useDeleteImportJob, useUpdateQuestion, useApproveQuestion, useRegenerateQuestion } from '../../../hooks/questionBank/useQuestionBank';
 import { useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '../../../lib/queryKeys';
 import { MCQEditor } from '../../common/MCQEditor';
@@ -10,6 +10,8 @@ import { EssayEditor } from '../../common/EssayEditor';
 import { CodeEditor } from '../../common/CodeEditor';
 import { QuestionImportModal } from './QuestionImportModal';
 import { QuestionImportReview } from './QuestionImportReview';
+import { GenerateFromJobModal } from './GenerateFromJobModal';
+import { QuestionReviewPanel } from './QuestionReviewPanel';
 
 // --- Interfaces ---
 
@@ -48,10 +50,29 @@ interface Question {
   importType?: string;
   importJobId?: string;
   sourceFilename?: string;
+  status?: 'draft' | 'reviewed' | 'approved';
+  warnings?: { code: string; level: 'error' | 'warning'; message: string }[];
+  // carried through the editors so saving does not drop them
+  referenceAnswerCode?: string;
+  starterCode?: string;
+  functionName?: string;
+  inputFormat?: string;
+  outputFormat?: string;
+  examples?: any[];
+  constraints?: string[];
+  topics?: string[];
 }
 
 // Interface used by the shared editors
 interface QuestionVariant {
+  referenceAnswerCode?: string;
+  starterCode?: string;
+  functionName?: string;
+  inputFormat?: string;
+  outputFormat?: string;
+  questionExamples?: any[];
+  questionConstraints?: string[];
+  topics?: string[];
   id: string;
   questionText: string;
   type: 'mcq' | 'essay' | 'code';
@@ -102,6 +123,11 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
   const deleteQuestionMutation = useDeleteQuestion();
   const toggleFavoriteMutation = useToggleQuestionFavorite();
   const deleteImportJobMutation = useDeleteImportJob();
+  const updateQuestionMutation = useUpdateQuestion();
+  const approveQuestionMutation = useApproveQuestion();
+  const regenerateQuestionMutation = useRegenerateQuestion();
+  const [selectedStatus, setSelectedStatus] = useState<'all' | 'pending' | 'approved'>('all');
+  const [showGenerate, setShowGenerate] = useState(false);
 
   // --- State ---
   const [viewMode, setViewMode] = useState<'list' | 'editor' | 'import-review' | 'import-review-list'>('list');
@@ -215,6 +241,14 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
       language: q.codeLanguage,
       codeTemplate: q.codeTemplate,
       testCases: q.testCases,
+      referenceAnswerCode: q.referenceAnswerCode,
+      starterCode: q.starterCode,
+      functionName: q.functionName,
+      inputFormat: q.inputFormat,
+      outputFormat: q.outputFormat,
+      questionExamples: q.examples,
+      questionConstraints: q.constraints,
+      topics: q.topics,
       // Essay
       maxWords: q.maxWords,
       expectedKeywords: q.expectedKeywords,
@@ -269,6 +303,14 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
       codeLanguage: v.language,
       codeTemplate: v.codeTemplate,
       testCases: v.testCases,
+      referenceAnswerCode: v.referenceAnswerCode,
+      starterCode: v.starterCode,
+      functionName: v.functionName,
+      inputFormat: v.inputFormat,
+      outputFormat: v.outputFormat,
+      examples: v.questionExamples,
+      constraints: v.questionConstraints,
+      topics: v.topics,
       maxWords: v.maxWords,
       expectedKeywords: v.expectedKeywords,
       rubric: v.rubric,
@@ -317,12 +359,16 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
     try {
       setIsActionLoading(true);
       const questionPayload = fromVariant(variant, editingQuestionId || undefined);
-      await createQuestionMutation.mutateAsync(questionPayload);
+      if (editingQuestionId) {
+        await updateQuestionMutation.mutateAsync({ id: editingQuestionId, data: questionPayload });
+      } else {
+        await createQuestionMutation.mutateAsync(questionPayload);
+      }
       setViewMode('list');
       setEditingQuestionId(null);
     } catch (err) {
       console.error("Failed to save question:", err);
-      alert("Failed to save question. See console.");
+      alert(err instanceof Error ? err.message : "Failed to save question.");
     } finally {
       setIsActionLoading(false);
     }
@@ -507,7 +553,9 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
     const matchesDifficulty = selectedDifficulty === 'all' || q.difficulty === selectedDifficulty;
     const matchesType = selectedType === 'all' || q.type === selectedType;
 
-    if (!matchesSearch || !matchesCategory || !matchesDifficulty || !matchesType) return false;
+    const matchesStatus = selectedStatus === 'all' || (selectedStatus === 'approved') === (q.status === 'approved');
+
+    if (!matchesSearch || !matchesCategory || !matchesDifficulty || !matchesType || !matchesStatus) return false;
 
     if (showOnlyIncompleteEssays && selectedType === 'Essay') {
       return incompleteEssayIds.has(q.id);
@@ -909,6 +957,14 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
                 </button>
               )}
 
+              <button
+                onClick={() => setShowGenerate(true)}
+                className="flex items-center gap-2 px-4 py-2.5 bg-white border border-[#e5e7eb] rounded-[10px] hover:bg-[#f9fafb] transition-colors font-['Arimo',sans-serif] text-[14px] text-[#374151]"
+              >
+                <Sparkles size={16} className="text-[#6366f1]" />
+                <span>Generate from job</span>
+              </button>
+
               {/* AI Import button */}
               <button
                 onClick={() => setShowImportModal(true)}
@@ -966,6 +1022,15 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
                 )}
               </div>
             </div>
+
+            {showGenerate && (
+              <GenerateFromJobModal
+                onClose={() => {
+                  setShowGenerate(false);
+                  queryClient.invalidateQueries({ queryKey: queryKeys.questionBank.list() });
+                }}
+              />
+            )}
 
             {/* AI Import Modal */}
             {showImportModal && (
@@ -1297,6 +1362,18 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
               )}
             </div>
 
+            <div className="flex items-center gap-2 mb-4">
+              {([['all', 'All'], ['pending', 'Needs approval'], ['approved', 'Approved']] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  onClick={() => setSelectedStatus(value)}
+                  className={`px-3 py-1.5 text-[13px] rounded-[8px] border ${selectedStatus === value ? 'bg-[#f5f3ff] border-[#6366f1] text-[#6366f1]' : 'bg-white border-[#e5e7eb] text-[#374151]'}`}
+                >
+                  {label} ({value === 'all' ? questions.length : questions.filter(q => (value === 'approved') === (q.status === 'approved')).length})
+                </button>
+              ))}
+            </div>
+
             {/* Questions List */}
             <div className="space-y-4">
               {filteredQuestions.map(question => (
@@ -1336,6 +1413,11 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
                         <span className="px-2.5 py-1 text-[12px] rounded-full bg-gray-100 text-gray-700 border border-gray-200">
                           {question.type}
                         </span>
+                        {question.status !== 'approved' && (
+                          <span className="px-2.5 py-1 text-[12px] rounded-full bg-amber-50 text-amber-800 border border-amber-200 capitalize">
+                            {question.status}
+                          </span>
+                        )}
                         {question.tags.map(tag => (
                           <span key={tag} className="px-2.5 py-1 text-[12px] rounded-full bg-[#e0e7ff] text-[#4338ca] border border-[#c7d2fe]">
                             {tag}
@@ -1393,8 +1475,9 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
                     </div>
                   </div>
 
-                  {expandedQuestions[question.id] && (
-                    <div className="mt-4 pt-4 border-t border-gray-100 animate-in fade-in slide-in-from-top-2 duration-200">
+                  {(question.status !== 'approved' || expandedQuestions[question.id]) && (
+                    <div className={`mt-4 ${question.status !== 'approved' ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]' : ''}`}>
+                    <div className="pt-4 border-t border-gray-100 min-w-0 animate-in fade-in slide-in-from-top-2 duration-200">
                       {/* Type-Specific Details */}
                       {question.type === 'Multiple Choice' && question.options && question.options.length > 0 && (
                         <div className="mb-4">
@@ -1444,7 +1527,7 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
                             {question.testCases.map((tc, i) => (
                               <div key={i} className="bg-gray-50 border border-gray-200 rounded-[8px] p-3 text-[12px]">
                                 <div className="text-[#64748b] mb-1.5">Input: <span className="font-mono text-[#1e293b] block mt-0.5 whitespace-pre-wrap">{tc.input}</span></div>
-                                <div className="text-[#64748b]">Output: <span className="font-mono text-[#1e293b] block mt-0.5 whitespace-pre-wrap">{tc.output}</span></div>
+                                <div className="text-[#64748b]">Output: <span className="font-mono text-[#1e293b] block mt-0.5 whitespace-pre-wrap">{(tc as any).expected ?? tc.output}</span></div>
                               </div>
                             ))}
                           </div>
@@ -1524,6 +1607,15 @@ export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
                           </div>
                         </div>
                       )}
+                    </div>
+                    {question.status !== 'approved' && (
+                      <QuestionReviewPanel
+                        warnings={question.warnings || []}
+                        busy={approveQuestionMutation.isPending || regenerateQuestionMutation.isPending}
+                        onApprove={() => approveQuestionMutation.mutateAsync(question.id)}
+                        onRegenerate={(note) => regenerateQuestionMutation.mutateAsync({ id: question.id, note })}
+                      />
+                    )}
                     </div>
                   )}
                 </div>
