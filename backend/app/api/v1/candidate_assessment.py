@@ -340,6 +340,15 @@ def _normalize_github_question(raw: dict, order: int) -> dict | None:
 # ENDPOINTS
 # =============================================================================
 
+def _as_sent(current, snapshot: dict) -> dict:
+    """type, answer and points from the assigned snapshot when it has them."""
+    merged = dict(current)
+    for key in ("question_type", "correct_answer", "points"):
+        if snapshot.get(key):
+            merged[key] = snapshot[key]
+    return merged
+
+
 @router.get("/config", response_model=AssessmentConfigResponse)
 async def get_assessment_config(
     candidate: CurrentCandidate,
@@ -543,7 +552,7 @@ async def get_assessment_config(
                         SELECT sqp.pool_entry_id, sqp.question_id,
                                qb.question_type, qb.question_text, qb.question_config, qb.points
                         FROM section_question_pool sqp
-                        JOIN question_bank qb ON qb.question_id = sqp.question_id AND qb.is_deleted = false
+                        JOIN question_bank qb ON qb.question_id = sqp.question_id AND qb.is_deleted = false AND qb.status = 'approved'
                         WHERE sqp.section_id = :section_id
                           AND sqp.is_active = true
                         ORDER BY sqp.variant_order
@@ -967,7 +976,7 @@ async def _start_assessment_session_impl(
                        qb.question_type, qb.question_text, qb.question_config, 
                        qb.correct_answer, qb.points
                 FROM section_question_pool sqp
-                JOIN question_bank qb ON qb.question_id = sqp.question_id AND qb.is_deleted = false
+                JOIN question_bank qb ON qb.question_id = sqp.question_id AND qb.is_deleted = false AND qb.status = 'approved'
                 WHERE sqp.section_id = :section_id
                   AND sqp.is_active = true
                 ORDER BY sqp.variant_order
@@ -1287,6 +1296,20 @@ async def save_answer(
         {"question_id": UUID(request.question_id)}
     )
     q = question.mappings().first()
+
+    # grade against the copy this candidate was given, the bank may have been edited since
+    sent = await session.execute(
+        text("""
+            SELECT question_snapshot FROM candidate_assigned_questions
+            WHERE session_id = :session_id
+              AND question_snapshot->>'question_id' = :question_id
+            LIMIT 1
+        """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
+        {"session_id": UUID(request.session_id), "question_id": request.question_id},
+    )
+    sent_row = sent.mappings().first()
+    if q and sent_row:
+        q = _as_sent(q, sent_row["question_snapshot"])
 
     q_type = q["question_type"] if q else "essay"
     q_points = q["points"] if q else 10

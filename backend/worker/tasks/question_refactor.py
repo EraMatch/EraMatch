@@ -90,6 +90,7 @@ def refactor_questions_batch(job_id: str, question_ids_str: list[str], org_id: s
         
         drafts = []
         success_count = 0
+        failed = []
 
         for qid_str in question_ids_str:
             try:
@@ -129,7 +130,7 @@ def refactor_questions_batch(job_id: str, question_ids_str: list[str], org_id: s
                     "evidence": config.get("evidence"),
                     "reference_answer": data.get("reference_answer", config.get("reference_answer")),
                     "rubric": data.get("rubric", config.get("rubric")),
-                    "rubric_yes_no_checks": data.get("yes_no_checks", config.get("rubricYesNoChecks")),
+                    "rubric_yes_no_checks": data.get("yes_no_checks", config.get("rubric_yes_no_checks")),
                     "max_words": config.get("max_words", 500)
                 }
                 
@@ -139,12 +140,14 @@ def refactor_questions_batch(job_id: str, question_ids_str: list[str], org_id: s
                 
             except json.JSONDecodeError as e:
                 logger.error(f"Failed to parse JSON for question {qid_str}: {e}")
+                failed.append(f"{question.question_text[:60]}: AI answer was not readable")
             except Exception as e:
                 logger.error(f"Error processing question {qid_str}: {e}")
+                failed.append(f"{qid_str}: AI request failed")
                 
         # Update Job
-        job.status = "completed" if drafts else "failed"
-        job.error_message = None if drafts else "No question could be refactored."
+        job.status = "completed" if success_count or not failed else "failed"
+        job.error_message = "; ".join(failed)[:1000] or None
         job.total_generated = success_count
         job.draft_questions = drafts
         session.add(job)

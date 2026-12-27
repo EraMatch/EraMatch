@@ -13,6 +13,14 @@ from app.models import (
 )
 from app.schemas.assessments import AssessmentCreateRequest, SectionCreate, QuestionCreate
 
+def _require_approved(question: QuestionBank) -> None:
+    if question.status != "approved":
+        raise HTTPException(
+            status_code=422,
+            detail=f"Approve this question in the bank before using it: {question.question_text[:80]}",
+        )
+
+
 class AssessmentService:
     def __init__(self, session: Session):
         self.session = session
@@ -161,6 +169,7 @@ class AssessmentService:
                         )
                         question = q_check.scalars().first()
                         if question:
+                            _require_approved(question)
                             question.usage_count += 1
                             self.session.add(question)
 
@@ -454,6 +463,7 @@ class AssessmentService:
                         )
                         question = q_check.scalars().first()
                         if question:
+                            _require_approved(question)
                             question.usage_count += 1
                             self.session.add(question)
 
