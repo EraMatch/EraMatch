@@ -10,6 +10,7 @@ import sys
 
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:5432/test")
 os.environ.setdefault("AI_SERVICE_URL", "http://localhost:8001")
+os.environ.setdefault("AI_SERVICE_KEY", "test-only-key-" + "x" * 32)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../../backend"))
 
 """
