@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.ai_service import ai_service_headers
 from app.models import CVAnalysis, CandidateApplication, CandidateProfile, Position
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ def _jina_embed_sync(text: str, ai_service_url: str) -> list[float] | None:
     try:
         resp = _req.post(
             f"{ai_service_url.rstrip('/')}/llm/embed",
-            headers={"Content-Type": "application/json"},
+            headers=ai_service_headers(),
             json={"input": [text]},
             timeout=30,
         )

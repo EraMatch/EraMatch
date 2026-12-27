@@ -6,6 +6,7 @@ from sqlmodel import select, func, col, desc, or_, exists
 from sqlalchemy.orm.attributes import flag_modified
 from datetime import datetime, timezone, timedelta
 from sqlalchemy import text
+from app.core.ai_service import ai_service_headers
 from app.core.exceptions import NotFoundException, UnauthorizedException
 from app.core.config import settings
 from pathlib import Path
@@ -1243,7 +1244,7 @@ class RecruiterService:
             async with _httpx.AsyncClient(timeout=20) as client:
                 resp = await client.post(
                     f"{settings.AI_SERVICE_URL.rstrip('/')}/llm/embed",
-                    headers={"Content-Type": "application/json"},
+                    headers=ai_service_headers(),
                     json={"input": [jd_text]},
                 )
                 resp.raise_for_status()

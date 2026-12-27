@@ -19,6 +19,7 @@ from uuid import UUID
 import psycopg2
 import requests
 
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 from worker.celery_app import celery_app
 
@@ -462,6 +463,7 @@ def call_ai_generate(
     """POST to AI Service /question-import/generate"""
     resp = requests.post(
         f"{AI_SERVICE_URL}/question-import/generate",
+        headers=ai_service_headers(),
         json={
             "raw_text": raw_text,
             "num_questions": num_questions,
@@ -489,6 +491,7 @@ def call_ai_extract(raw_text: str) -> dict:
     """POST to AI Service /question-import/extract"""
     resp = requests.post(
         f"{AI_SERVICE_URL}/question-import/extract",
+        headers=ai_service_headers(),
         json={"raw_text": raw_text},
         timeout=900,
     )

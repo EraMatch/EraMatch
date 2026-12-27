@@ -78,6 +78,7 @@ class Settings(BaseSettings):
 
     # Internal Services
     AI_SERVICE_URL: str = "http://127.0.0.1:8001"
+    AI_SERVICE_KEY: str = ""  # Required, same value as in ai-service/.env
     BACKEND_URL: str = "http://127.0.0.1:8000"
     WEBHOOK_SECRET: str = "shared-secret-change-me"
     GITHUB_TOKEN: str = ""
