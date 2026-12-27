@@ -2747,8 +2747,6 @@ async def _background_grade_session(session_id: UUID) -> None:
             passing_score = float(oa["passing_score"] or 60.0)
             percentage = (total_earned / total_max * 100) if total_max > 0 else 0
             passed = percentage >= passing_score
-            if unresolved:
-                percentage = passed = None
 
             if await essay_grading.pending_answers(db, session_id):
                 # no partial score: a person finishes it first
@@ -2793,8 +2791,7 @@ async def _background_grade_session(session_id: UUID) -> None:
 
             await essay_grading.report(db, session_id, essay_results, percentage)
             await db.commit()
-            outcome = unresolved or f"{percentage:.1f}% ({'pass' if passed else 'fail'})"
-            logger.info(f"[auto_grade] Finished grading session {session_id}: {outcome}")
+            logger.info(f"[auto_grade] Finished grading session {session_id}: {percentage:.1f}%")
         except Exception as exc:
             logger.error(f"[auto_grade] Background grading failed for session {session_id}: {exc}")
             await db.rollback()

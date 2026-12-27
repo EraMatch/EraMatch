@@ -1582,6 +1582,7 @@ class McpActivity(SQLModel, table=True):
     user_id: UUID = Field(index=True)
     token_id: UUID = Field(foreign_key="api_tokens.id")
     tool: str = Field(max_length=60)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class GradingCheckSet(SQLModel, table=True):

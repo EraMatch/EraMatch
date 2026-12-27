@@ -1,15 +1,15 @@
 """approved grading checks per question, with versions
 
-Revision ID: 0005_grading_checks
-Revises: 0002
+Revision ID: 0005
+Revises: 0004
 """
 import sqlalchemy as sa
 import sqlmodel
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0005_grading_checks"
-down_revision = "0002"
+revision = "0005"
+down_revision = "0004"
 branch_labels = None
 depends_on = None
 
