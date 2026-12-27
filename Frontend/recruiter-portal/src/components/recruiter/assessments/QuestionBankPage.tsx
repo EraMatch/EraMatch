@@ -112,12 +112,15 @@ interface QuestionBankPageProps {
   onBack: () => void;
 }
 
+// one shared array, a new [] on every render would loop the effects below
+const NO_QUESTIONS: any[] = [];
+
 export function QuestionBankPage({ onBack }: QuestionBankPageProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
 
   // --- TanStack Query hooks ---
-  const { data: rawQuestions = [], isLoading: loading } = useQuestionBank();
+  const { data: rawQuestions = NO_QUESTIONS, isLoading: loading } = useQuestionBank();
   const { data: rawImportJobs = [] } = useImportJobs();
   const createQuestionMutation = useCreateQuestion();
   const deleteQuestionMutation = useDeleteQuestion();
