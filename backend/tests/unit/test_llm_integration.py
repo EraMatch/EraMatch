@@ -5,6 +5,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.core.config import settings
 from app.integrations import llm
 
 REPLY = {"text": "hello", "data": None, "provider": "nvidia", "model": "m", "prompt_version": "p", "usage": {}}
@@ -17,6 +18,7 @@ def _serve(monkeypatch, status, body=REPLY):
         seen.append((request.url.path, json.loads(request.content), request.headers))
         return httpx.Response(status, json=body)
 
+    monkeypatch.setattr(settings, "AI_SERVICE_KEY", "k" * 32)
     real = httpx.AsyncClient
     monkeypatch.setattr(llm.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
     return seen
