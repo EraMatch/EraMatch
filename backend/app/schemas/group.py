@@ -2,9 +2,12 @@
 Schemas for group management endpoints (EnhancedGroupOverviewV2 page).
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from uuid import UUID
-from pydantic import BaseModel, Field
+from zoneinfo import available_timezones
+
+from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 
 
 # ─── Get Group Details ────────────────────────────────────────────────────────
@@ -187,10 +190,35 @@ class ScheduleInterviewRequest(BaseModel):
     """Payload for scheduling a live interview."""
 
     application_id: UUID
-    scheduled_at: datetime
-    duration_minutes: int = 60
-    interviewer_id: UUID | None = None
-    meeting_link: str | None = None
+    # no date means the candidate can join right away
+    scheduled_at: AwareDatetime | None = None
+    time_zone: str | None = Field(default=None, max_length=64)
+    duration_minutes: int = Field(default=60, ge=5, le=480)
+    meeting_link: str | None = Field(default=None, max_length=500)
+
+    @field_validator("time_zone")
+    @classmethod
+    def known_time_zone(cls, value: str | None) -> str | None:
+        if value and value not in available_timezones():
+            raise ValueError("unknown time zone")
+        return value or None
+
+    @field_validator("meeting_link")
+    @classmethod
+    def https_link(cls, value: str | None) -> str | None:
+        value = (value or "").strip()
+        if not value:
+            return None
+        parts = urlsplit(value)
+        if parts.scheme != "https" or not parts.hostname or any(c.isspace() for c in value):
+            raise ValueError("the meeting link must start with https://")
+        return value
+
+    @model_validator(mode="after")
+    def in_the_future(self):
+        if self.scheduled_at and self.scheduled_at <= datetime.now(timezone.utc):
+            raise ValueError("the interview time is in the past")
+        return self
 
 
 # ─── Candidate Progress Matrix ───────────────────────────────────────────────

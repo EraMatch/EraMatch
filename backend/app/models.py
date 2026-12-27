@@ -1390,6 +1390,11 @@ class LiV2Session(BaseModel, table=True):
     room_name: str | None = Field(default=None, max_length=255)
     state: str = Field(default="pending", max_length=20)
     # pending | in_progress | completed | failed | cancelled
+    # utc, empty means the candidate can join at any time
+    scheduled_at: datetime | None = Field(default=None)
+    time_zone: str | None = Field(default=None, max_length=64)
+    planned_minutes: int | None = Field(default=None)
+    meeting_link: str | None = Field(default=None, max_length=500)
     started_at: datetime | None = Field(default=None)
     ended_at: datetime | None = Field(default=None)
     duration_seconds: int | None = Field(default=None)

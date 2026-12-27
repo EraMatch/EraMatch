@@ -1,5 +1,5 @@
 """What the group review screen asks of the old group routes."""
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import func, select
@@ -50,8 +50,11 @@ async def test_archiving_leaves_a_withdrawn_person_alone(world):
     assert (await world.status(person), await world.status(gone)) == ("rejected", "withdrawn")
 
 
+WHEN = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=3)
+
+
 def booking(person):
-    return ScheduleInterviewRequest(application_id=person.id, scheduled_at=datetime(2027, 1, 1))
+    return ScheduleInterviewRequest(application_id=person.id, scheduled_at=WHEN, time_zone="Africa/Cairo", meeting_link="https://meet.example.com/a")
 
 
 async def test_a_live_interview_is_not_opened_for_someone_held(world):
@@ -96,3 +99,29 @@ async def test_only_a_decider_can_change_or_remove_the_group(world, who):
         with pytest.raises(ForbiddenException):
             await call()
     assert (await world.service().rename_group(group, "new name")).name == "new name"
+
+
+async def test_the_interview_time_is_kept_and_can_be_changed(world):
+    person = await world.person(90, stage="live_interview")
+    await frozen_setup(world)
+    service = world.service()
+    await service.schedule_live_interview(world.group.id, booking(person))
+    later = booking(person).model_copy(update={"scheduled_at": WHEN + timedelta(hours=2)})
+    await service.schedule_live_interview(world.group.id, later)
+    await service.schedule_live_interview(world.group.id, later)
+    saved = (await world.db.execute(select(LiV2Session).where(LiV2Session.application_id == person.id))).scalars().one()
+    await world.db.refresh(saved)
+    assert saved.scheduled_at == (WHEN + timedelta(hours=2)).replace(tzinfo=None)
+    assert (saved.time_zone, saved.meeting_link) == ("Africa/Cairo", "https://meet.example.com/a")
+    assert len(await world.events(person, "interview_scheduled")) == 2
+
+
+@pytest.mark.parametrize("bad", [
+    {"scheduled_at": "2020-01-01T10:00:00Z"},
+    {"scheduled_at": "2090-01-01T10:00:00"},
+    {"time_zone": "Mars/Base"},
+    {"meeting_link": "javascript:alert(1)"},
+])
+async def test_a_bad_interview_plan_is_refused(bad):
+    with pytest.raises(ValueError):
+        ScheduleInterviewRequest(application_id="50a3ed92-64bb-5ad1-9da8-01fe5dd6b644", **bad)
