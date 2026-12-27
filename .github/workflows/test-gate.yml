@@ -46,6 +46,44 @@ jobs:
         run: python -m pytest tests/unit -v --tb=short --no-header -q
 
   # ─────────────────────────────────────────────────────────
+  # Migrations — build a database from scratch and compare it with the models
+  # ─────────────────────────────────────────────────────────
+  database-migrations:
+    name: Database Migrations
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install --quiet -e ".[dev]"
+
+      - name: Test migrations
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/postgres
+          MIGRATION_TEST_SERVER: postgresql://test:test@localhost:5432
+        run: python -m pytest tests/migrations --tb=short --no-header -q
+
+  # ─────────────────────────────────────────────────────────
   # AI service access rules — only the light dependencies, no ML models
   # ─────────────────────────────────────────────────────────
   ai-service-auth:

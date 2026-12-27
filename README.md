@@ -123,7 +123,18 @@ Set the same value in `backend/.env` and `ai-service/.env`:
 openssl rand -hex 32               # AI_SERVICE_KEY=<output>
 ```
 
-### 4. Launch Services
+### 4. Prepare the database
+```bash
+cd backend
+uv run python -m app.db.migrations upgrade          # new database
+uv run python -m app.db.migrations upgrade --adopt  # existing database, first time only (back it up first)
+```
+After changing a model, create a migration, read it, and commit it:
+```bash
+uv run alembic revision --autogenerate --rev-id 0003 -m "what changed"
+```
+
+### 5. Launch Services
 From the `EraMatch/` root directory:
 ```bash
 # Start all 5 services with log streaming
