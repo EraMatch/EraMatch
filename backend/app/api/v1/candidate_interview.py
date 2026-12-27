@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import text, bindparam, String
 from sqlalchemy.dialects.postgresql import UUID as pgUUID, JSONB
 
+from app.schemas.candidate_questions import CandidateInterviewQuestion
 from app.api.deps import CurrentCandidate, DbSession
 from app.core.media import WORKER_LINK_TTL, sign_media
 from app.core.config import settings
@@ -149,7 +150,7 @@ class InterviewConfigResponse(BaseModel):
     config_id: str
     title: str | None
     instructions: str | None
-    questions: list[dict]
+    questions: list[CandidateInterviewQuestion]
     think_time_seconds: int
     answer_time_seconds: int
     max_retakes: int
@@ -722,7 +723,6 @@ async def submit_video_response(
     question_id: str = Form(...),
     question_text: str = Form(...),
     video: UploadFile = File(...),
-    reference_answer: str | None = Form(None),
 ):
     """
     Submit a video response for a question (multipart/form-data upload).
@@ -752,8 +752,8 @@ async def submit_video_response(
     if session_row["status"] == "completed":
         raise HTTPException(status_code=400, detail="Interview session already completed")
 
-    if not reference_answer:
-        reference_answer = _resolve_reference_answer(
+    # only the server says what a good answer is
+    reference_answer = _resolve_reference_answer(
             session_row["questions"] or {},
             question_id,
             question_text,

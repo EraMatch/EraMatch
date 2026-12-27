@@ -99,15 +99,11 @@ export const candidateService = {
         question_id: string;
         question_text: string;
         video: Blob;
-        reference_answer?: string;
     }) => {
         const form = new FormData();
         form.append('session_id', data.session_id);
         form.append('question_id', data.question_id);
         form.append('question_text', data.question_text);
-        if (data.reference_answer) {
-            form.append('reference_answer', data.reference_answer);
-        }
         form.append('video', data.video, `${data.question_id}.webm`);
 
         return fetchAPI('/interview/response', {

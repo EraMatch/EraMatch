@@ -25,7 +25,6 @@ type ProctoringSignalResult = {
 interface Question {
     id: string;
     text: string;
-    reference_answer?: string;
 }
 
 interface InterviewConfig {
@@ -305,7 +304,6 @@ export default function VideoInterviewPage() {
                 question_id: question.id,
                 question_text: question.text,
                 video: response.video_blob,
-                reference_answer: question.reference_answer,
             });
 
             setResponses(prev => prev.map((r, i) =>

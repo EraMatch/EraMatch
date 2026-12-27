@@ -36,6 +36,7 @@ from fastapi import UploadFile, File, Form
 from sqlalchemy import text, bindparam
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import UUID as pgUUID, JSONB
+from app.schemas.candidate_questions import CandidateQuestion, CandidateSection, is_hidden_case
 from app.api.deps import CurrentCandidate, DbSession
 from app.core.ai_service import ai_service_headers
 from app.core.config import settings
@@ -67,7 +68,7 @@ class AssessmentConfigResponse(BaseModel):
     instructions: str | None
     duration_minutes: int
     passing_score: float
-    sections: list[dict]
+    sections: list[CandidateSection]
     stage_id: str          # group_pipeline_stages.stage_id
 
 
@@ -81,7 +82,7 @@ class StartAssessmentRequest(BaseModel):
 class StartAssessmentResponse(BaseModel):
     """Response after starting session."""
     session_id: str
-    questions: list[dict]
+    questions: list[CandidateQuestion]
     duration_minutes: int
     started_at: str
     message: str
@@ -100,8 +101,6 @@ class SaveAnswerRequest(BaseModel):
 class SaveAnswerResponse(BaseModel):
     """Response after saving answer."""
     answer_id: str
-    is_correct: bool | None = None
-    points_earned: float | None = None
     message: str
 
 
@@ -957,6 +956,36 @@ async def _start_assessment_session_impl(
     sections = sections_result.mappings().all()
 
     session_id = uuid4()
+    # the session row must exist before rows that reference it
+    await session.execute(
+        text("""
+            INSERT INTO ongoing_assessments
+            (session_id, assessment_id, application_id, organization_id,
+             assigned_questions, status, started_at, max_points, browser_info, flag_count)
+            VALUES (
+                :session_id, :assessment_id, :application_id, :organization_id,
+                :assigned_questions, :status, NOW(), :max_points, :browser_info, 0
+            )
+        """).bindparams(
+            bindparam("session_id", type_=pgUUID(as_uuid=True)),
+            bindparam("assessment_id", type_=pgUUID(as_uuid=True)),
+            bindparam("application_id", type_=pgUUID(as_uuid=True)),
+            bindparam("organization_id", type_=pgUUID(as_uuid=True)),
+            bindparam("assigned_questions", type_=JSONB),
+            bindparam("browser_info", type_=JSONB),
+        ),
+        {
+            "session_id": session_id,
+            "assessment_id": UUID(request.assessment_id),
+            "application_id": application_id,
+            "organization_id": org_id,
+            "assigned_questions": {"questions": []},
+            "status": "in_progress",
+            "max_points": 0,
+            "browser_info": request.browser_info,
+        }
+    )
+
     assigned_questions = []
     max_points = 0
     display_order = 0
@@ -1086,7 +1115,7 @@ async def _start_assessment_session_impl(
                     }
                 )
 
-            # Build the question data for the response (WITHOUT correct_answer)
+            # the response schema limits what the candidate receives
             q_data = {
                 "question_id": str(q["question_id"]),
                 "assignment_id": str(assignment_id),
@@ -1097,10 +1126,6 @@ async def _start_assessment_session_impl(
                 "points": q_points,
                 "order": display_order,
             }
-
-            # Strip correct_answer from config sent to candidate
-            if "correct_answer" in q_data["question_config"]:
-                del q_data["question_config"]["correct_answer"]
 
             assigned_questions.append(q_data)
             max_points += q_points
@@ -1218,34 +1243,21 @@ async def _start_assessment_session_impl(
                 )
                 max_points += q_points
 
-    # 5. Create ongoing_assessments record
+    # 5. Store what was assigned on the session
     await session.execute(
         text("""
-            INSERT INTO ongoing_assessments
-            (session_id, assessment_id, application_id, organization_id,
-             assigned_questions, status, started_at, max_points, browser_info)
-            VALUES (
-                :session_id, :assessment_id, :application_id, :organization_id,
-                :assigned_questions, :status, NOW(), :max_points, :browser_info
-            )
+            UPDATE ongoing_assessments
+            SET assigned_questions = :assigned_questions, max_points = :max_points
+            WHERE session_id = :session_id
         """).bindparams(
             bindparam("session_id", type_=pgUUID(as_uuid=True)),
-            bindparam("assessment_id", type_=pgUUID(as_uuid=True)),
-            bindparam("application_id", type_=pgUUID(as_uuid=True)),
-            bindparam("organization_id", type_=pgUUID(as_uuid=True)),
             bindparam("assigned_questions", type_=JSONB),
-            bindparam("browser_info", type_=JSONB),
         ),
         {
             "session_id": session_id,
-            "assessment_id": UUID(request.assessment_id),
-            "application_id": application_id,
-            "organization_id": org_id,
             "assigned_questions": {"questions": assigned_questions},
-            "status": "in_progress",
             "max_points": max_points,
-            "browser_info": request.browser_info,
-        }
+        },
     )
 
     # 6. Update candidate_pipeline_progress to in_progress
@@ -1445,8 +1457,6 @@ async def save_answer(
 
     return SaveAnswerResponse(
         answer_id=answer_id,
-        is_correct=is_correct,
-        points_earned=points_earned,
         message="Answer saved successfully.",
     )
 
@@ -2657,7 +2667,7 @@ try {{
             # Prefer 'expected' (new schema), fall back to 'expected_output' (legacy)
             raw_expected = tc.get("expected") or tc.get("expected_output") or ""
             expected = str(raw_expected).strip()
-            is_hidden = tc.get("is_hidden", False)
+            is_hidden = is_hidden_case(tc)
 
             # Use function-based execution if we can extract function name
             if func_name:
