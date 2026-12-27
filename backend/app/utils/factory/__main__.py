@@ -4,9 +4,11 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import check, expected, files
+from .core import move_to
 from .generate import PROFILES, build
 
 
@@ -21,6 +23,7 @@ def main(argv=None) -> int:
     cmd.add_argument("--no-db", action="store_true", help="write files only")
     cmd.add_argument("--replace", action="store_true", help="empty a local database first")
     cmd.add_argument("--allow-remote", action="store_true")
+    cmd.add_argument("--today", action="store_true", help="move the timeline so it ends today, for a demo")
     cmd.add_argument("--audio", action="store_true", help="speak the story interviews")
     args = parser.parse_args(argv)
 
@@ -33,6 +36,9 @@ def main(argv=None) -> int:
             return 1
         high, mean = check.closest(ds)
         print(f"consistency rules passed; cv lines shared between two people: max {high:.1%}, average {mean:.2%}")
+
+    if args.today:
+        move_to(ds, datetime.now(timezone.utc).replace(tzinfo=None))
 
     if not args.no_db:
         from .load import AlreadyLoaded, load

@@ -210,3 +210,30 @@ def test_consent_is_written_only_when_the_table_exists(story):
         assert results_adapter.write(conn, story)["consents"] == 0
         conn.execute(text("create table consent_records (version text, accepted_at timestamp)"))
         assert results_adapter.write(conn, story)["consents"] == len(story.consents) > 0
+
+
+def test_a_group_never_has_two_open_stages():
+    ds = build(7, "demo")
+    assert not check.run(ds)
+    stages = {s["stage_id"]: s for s in ds.rows["group_pipeline_stages"]}
+    assert {s["state"] for s in stages.values()} == {"active", "closed", "not_started"}
+    unsent = [r for r in ds.results.values() if r["decision"] == "rejected" and not r["decision_sent_at"]]
+    assert unsent  # something to send in the demo
+    first = next(iter(stages.values()))
+    for s in stages.values():
+        if s["group_id"] == first["group_id"]:
+            s["state"] = "active"
+    assert any("more than one open stage" in p for p in check.run(ds))
+
+
+def test_the_timeline_moves_as_one():
+    from datetime import timedelta
+
+    from app.utils.factory.core import ANCHOR, move_to
+
+    ds = build(7, "demo")
+    offer = ds.rows["offers"][0]
+    sent, start = offer["offered_at"], ds.rows["hires"][0]["start_date"]
+    move_to(ds, ANCHOR + timedelta(days=30, hours=5))
+    assert offer["offered_at"] - sent == timedelta(days=30) == ds.rows["hires"][0]["start_date"] - start
+    assert ds.today == ANCHOR + timedelta(days=30)

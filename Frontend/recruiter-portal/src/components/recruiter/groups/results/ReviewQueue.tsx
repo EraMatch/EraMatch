@@ -250,7 +250,7 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDec
                                 )}
                                 <p className={`${m3.supporting} break-words`}>
                                     {describeResult(i, passMark)}
-                                    {i.decision_reason && `. Reason: ${i.decision_reason}`}
+                                    {i.decision_reason && `. Reason: ${i.decision_reason.replace(/\.+$/, "")}`}
                                     {i.decided_by_name && `. By ${i.decided_by_name}`}
                                 </p>
                                 {waitsForChecks(i) && (

@@ -33,6 +33,7 @@ class Dataset:
     conditions: dict = field(default_factory=dict)  # progress_id -> outside faults
     cases: list = field(default_factory=list)  # states profile only
     consents: list = field(default_factory=list)  # recording consent, one per person who recorded
+    today: datetime = ANCHOR
 
     def uid(self, *key) -> UUID:
         return uuid5(NAMESPACE_URL, f"factory:{self.seed}:" + ":".join(map(str, key)))
@@ -48,6 +49,18 @@ class Dataset:
         body = [self.rows, self.results, self.events, self.github, self.records, self.cvs, self.cases, self.consents]
         text = json.dumps(body, sort_keys=True, default=str, ensure_ascii=False)
         return hashlib.sha256(text.encode()).hexdigest()
+
+
+def move_to(ds: Dataset, today: datetime) -> None:
+    """move the whole timeline so it ends today. cv and commit dates stay as written."""
+    days = timedelta(days=(today.date() - ds.today.date()).days)
+    for row in [r for rows in ds.rows.values() for r in rows] + [*ds.results.values(), *ds.events, *ds.consents]:
+        for column, value in row.items():
+            if isinstance(value, datetime):
+                row[column] = value + days
+    for hire in ds.rows.get("hires", []):
+        hire["start_date"] += days
+    ds.today += days
 
 
 def later(rng, start: datetime, low_minutes: int, high_minutes: int) -> datetime:

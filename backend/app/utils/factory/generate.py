@@ -360,7 +360,9 @@ class Builder:
                 reason = "Strong project history; we want to hear the reasoning in the next stage."
             elif applied_decision == "held":
                 reason = "Waiting for the second cohort before deciding."
-            if applied_decision != "held":
+            # decided but not sent yet, so the demo has something to send
+            waiting = ds.profile == "demo" and applied_decision == "rejected" and key.startswith("gen")
+            if applied_decision != "held" and not waiting:
                 sent_at = later(rng, decided_at, 30, 60 * 24)
 
         status = ("completed" if finished else "in_progress" if state == "in_progress" else "unlocked")
@@ -541,13 +543,39 @@ class Builder:
         ds.add("offers", offer_id=offer_id, application_id=who["app"], organization_id=ctx["org_id"],
                position_id=ctx["pid"]("position"), salary_offered=salary, salary_currency="EGP",
                status="accepted" if accepted else "pending", created_by_user_id=hr, offered_at=offered,
-               expires_at=offered + timedelta(days=7), responded_at=answered)
+               expires_at=offered + timedelta(days=7) if accepted else ANCHOR + timedelta(days=4), responded_at=answered)
         application["status"] = "hired" if accepted else "offered"
         if accepted:
             ds.add("hires", hire_id=ds.uid("hire", who["key"]), application_id=who["app"], organization_id=ctx["org_id"],
                    position_id=ctx["pid"]("position"), offer_id=offer_id, final_salary=salary, salary_currency="EGP",
                    start_date=date(2027, 1, 3), onboarding_status="pending", hired_by_user_id=hr,
                    hired_at=answered + timedelta(hours=3))
+
+    def run_stages(self):
+        """one open stage per group, as the product allows. late people in a closed stage have extra time."""
+        rows = self.ds.rows
+        people = {}
+        for p in rows.get("candidate_pipeline_progress", []):
+            people.setdefault(p["stage_id"], []).append(p)
+        groups = {}
+        for stage in rows.get("group_pipeline_stages", []):
+            groups.setdefault(stage["group_id"], []).append(stage)
+        for stages in groups.values():
+            stages.sort(key=lambda s: s["stage_order"])
+            current = max((n for n, s in enumerate(stages) if s["stage_id"] in people), default=0)
+            for stage in stages:
+                stage["closed_at"] = None
+            for n, stage in enumerate(stages):
+                if n > current:
+                    stage.update(state="not_started", started_at=None, started_by_user_id=None, updated_at=stage["created_at"])
+                if n >= current:
+                    continue
+                closed = stages[n + 1]["started_at"] - timedelta(hours=1)
+                stage.update(state="closed", closed_at=closed, updated_at=closed)
+                for p in people.get(stage["stage_id"], []):
+                    if (p["completed_at"] or ANCHOR) > closed:
+                        until = p["completed_at"] + timedelta(hours=1) if p["completed_at"] else ANCHOR + timedelta(days=3)
+                        self.ds.results[str(p["progress_id"])]["extended_until"] = until
 
     # ---------- profiles
 
@@ -609,6 +637,8 @@ class Builder:
                 if family in ("backend", "data", "hr") and quality == "strong":
                     plan = [("graded", "advanced", _evidence(st, "strong", rng)) for st in catalog.STAGES]
                     person["outcome"] = "hired" if family != "data" else "offered"
+            elif self.ds.profile == "demo" and plan and plan[-1][:2] == ("graded", "undecided"):
+                plan[-1] = ("graded", "rejected", plan[-1][2])
             elif len(plan) == 3 and plan[-1][1] == "advanced":
                 person["outcome"] = rng.choices(["hired", "offered", None], [55, 30, 15])[0]
             self.candidate(key, person, plan)
@@ -759,4 +789,5 @@ def build(seed: int = 7, profile: str = "story") -> Dataset:
     else:
         builder.stories()
         builder.generated({"story": 0, "demo": 18, "volume": 1000 - len(people.STORIES)}[profile])
+        builder.run_stages()
     return builder.ds

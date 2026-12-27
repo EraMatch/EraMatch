@@ -34,7 +34,7 @@ def story(tmp_path_factory):
             patch.setattr(settings, "DATABASE_URL", url)
             patch.setenv("DATABASE_URL", url)
             migrations.upgrade()
-            assert factory.main(["build", "--seed", "7", "--profile", "story", "--check", "--out", str(out)]) == 0
+            assert factory.main(["build", "--seed", "7", "--profile", "story", "--check", "--today", "--out", str(out)]) == 0
         expected = json.loads((out / "expected.json").read_text())
         yield url, {r["progress_id"]: r for r in expected}
     finally:

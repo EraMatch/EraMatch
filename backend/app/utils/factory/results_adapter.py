@@ -11,7 +11,7 @@ CONSENTS = "consent_records"
 RESULT_COLUMNS = (
     "grading_status", "ai_score", "human_score", "human_score_reason", "human_score_by", "human_score_at",
     "pass_mark", "grading_error", "grading_meta", "decision", "decision_reason", "decision_by",
-    "decision_at", "decision_sent_at", "result_origin",
+    "decision_at", "decision_sent_at", "result_origin", "extended_until",
 )
 
 
