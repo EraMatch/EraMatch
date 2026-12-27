@@ -5,6 +5,7 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from app.core.actor import person_id
 from app.api.deps import AdminUser, CurrentCandidate, DbSession
 from app.models import RetentionPolicy
 from app.services import consent
@@ -76,7 +77,7 @@ async def update_retention(request: RetentionUpdate, admin: AdminUser, session: 
     )
     policy.days = request.days
     policy.enabled = request.enabled
-    policy.updated_by = admin.user_id
+    policy.updated_by = person_id(admin)
     policy.updated_at = datetime.utcnow()
     session.add(policy)
     await session.commit()

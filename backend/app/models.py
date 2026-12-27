@@ -513,7 +513,7 @@ class RecruiterNote(BaseModel, table=True):
         sa_column=Column("note_id", PG_UUID(as_uuid=True), primary_key=True),
     )
     application_id: UUID = Field(foreign_key="candidate_applications.application_id")
-    author_id: UUID = Field(foreign_key="organization_users.user_id")
+    author_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
     content: str = Field(sa_column=Column(Text))
     tags: list | None = Field(default=None, sa_column=Column(ARRAY(String)))
     created_at: datetime = Field(default_factory=datetime.utcnow)
@@ -589,7 +589,7 @@ class QuestionImportJob(SQLModel, table=True):
         sa_column=Column("job_id", PG_UUID(as_uuid=True), primary_key=True),
     )
     organization_id: UUID = Field(foreign_key="organizations.organization_id")
-    created_by_user_id: UUID = Field(foreign_key="organization_users.user_id")
+    created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
 
     # Status lifecycle
     status: str = Field(
@@ -629,7 +629,7 @@ class GitHubAnalysisJob(SQLModel, table=True):
     )
     organization_id: UUID = Field(foreign_key="organizations.organization_id")
     candidate_id: UUID = Field(foreign_key="candidate_profiles.candidate_id")
-    created_by_user_id: UUID = Field(foreign_key="organization_users.user_id")
+    created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
 
     status: str = Field(default="pending", max_length=20)
     github_url: str | None = Field(default=None, max_length=500)
@@ -1142,7 +1142,7 @@ class RecruiterAssignmentLog(BaseModel, table=True):
     organization_id: UUID = Field(foreign_key="organizations.organization_id")
     position_id: UUID | None = Field(default=None, foreign_key="positions.position_id")
     group_id: UUID | None = Field(default=None, foreign_key="candidate_groups.group_id")
-    user_id: UUID = Field(foreign_key="organization_users.user_id")
+    user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
     action: str = Field(max_length=20)  # assigned, unassigned
     assigned_by_user_id: UUID | None = Field(
         default=None, foreign_key="organization_users.user_id"

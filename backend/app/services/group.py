@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.actor import person_id
 from app.core.media import sign_media
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.models import (
@@ -227,7 +228,7 @@ class GroupService:
                 title="AI Interview",
                 interview_type=interview_type,
                 questions={"questions": []},
-                created_by_user_id=self.user.id,
+                created_by_user_id=person_id(self.user),
             )
             self.session.add(default_cfg)
             await self.session.flush()
@@ -1097,7 +1098,7 @@ class GroupService:
                 config_id=resolved_config_id,
                 state="active",
                 started_at=datetime.now(timezone.utc).replace(tzinfo=None),
-                started_by_user_id=self.user.id,
+                started_by_user_id=person_id(self.user),
             )
             self.session.add(stage_config)
             # Flush so stage_config.stage_id is populated before we use it below
@@ -1108,7 +1109,7 @@ class GroupService:
                 stage_config.config_id = resolved_config_id
             stage_config.state = "active"
             stage_config.started_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            stage_config.started_by_user_id = self.user.id
+            stage_config.started_by_user_id = person_id(self.user)
             self.session.add(stage_config)
             await self.session.flush()
 
@@ -1169,7 +1170,7 @@ class GroupService:
         # Log the action in system_logs
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action=f"stage_started:{stage}",
             entity_type="group",
             entity_id=group_id,
@@ -1224,7 +1225,7 @@ class GroupService:
 
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action=f"stage_closed:{stage_type}",
             entity_type="group",
             entity_id=group_id,
@@ -1406,7 +1407,7 @@ class GroupService:
             # Create a system log / activity log
             log = SystemLog(
                 action="offer_sent",
-                user_id=self.user.id,
+                user_id=person_id(self.user),
                 organization_id=self.user.organization_id,
                 entity_type="candidate_application",
                 entity_id=app.id,
@@ -1547,7 +1548,7 @@ class GroupService:
         # 3. Log the deletion action
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action=f"group_deleted:{request.action}",
             entity_type="group",
             entity_id=group_id,
@@ -1616,7 +1617,7 @@ class GroupService:
 
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action="group_archived",
             entity_type="group",
             entity_id=group_id,
@@ -1989,7 +1990,7 @@ class GroupService:
                     show_ai_feedback=ic.get("showAIFeedback", True),
                     recording_required=ic.get("recordingRequired", True),
                     live_flow_config=ic.get("live_flow_config"),
-                    created_by_user_id=self.user.id,
+                    created_by_user_id=person_id(self.user),
                 )
                 self.session.add(mirror_ai_cfg)
                 await self.session.flush()
@@ -2011,7 +2012,7 @@ class GroupService:
                     show_ai_feedback=ic.get("showAIFeedback", True),
                     recording_required=ic.get("recordingRequired", True),
                     live_flow_config=ic.get("live_flow_config"),
-                    created_by_user_id=self.user.id,
+                    created_by_user_id=person_id(self.user),
                 )
                 self.session.add(new_cfg)
                 await self.session.flush()
@@ -2162,7 +2163,7 @@ class GroupService:
         log = RecruiterAssignmentLog(
             organization_id=self.org_id,
             group_id=group_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action="assigned",
         )
         self.session.add(log)
@@ -2314,7 +2315,7 @@ class GroupService:
         # Log
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action="acceptance_criteria_updated",
             entity_type="group",
             entity_id=group_id,
@@ -2357,7 +2358,7 @@ class GroupService:
 
         note = RecruiterNote(
             application_id=data.application_id,
-            author_id=self.user.id,
+            author_id=person_id(self.user),
             content=content,
         )
         self.session.add(note)
@@ -3038,7 +3039,7 @@ class GroupService:
             assigned_hr_id=position.assigned_hr_id,
             assigned_tech_id=position.assigned_tech_id,
             status="On Hold",
-            created_by_user_id=self.user.id,
+            created_by_user_id=person_id(self.user),
         )
         self.session.add(group)
         await self.session.flush()
@@ -3063,7 +3064,7 @@ class GroupService:
         # 4. Audit Log
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action="group_created",
             entity_type="group",
             entity_id=group.id,
@@ -3313,7 +3314,7 @@ class GroupService:
             job = GitHubAnalysisJob(
                 organization_id=self.org_id,
                 candidate_id=profile.id,
-                created_by_user_id=self.user.id,
+                created_by_user_id=person_id(self.user),
                 status="pending",
                 github_url=github_url,
             )
@@ -3385,7 +3386,7 @@ class GroupService:
             self.session.add(
                 SystemLog(
                     action=f"bulk_{action}",
-                    user_id=self.user.id,
+                    user_id=person_id(self.user),
                     organization_id=self.org_id,
                     entity_type="candidate_application",
                     entity_id=app_id,
@@ -3443,7 +3444,7 @@ class GroupService:
             self.session.add(
                 SystemLog(
                     action=f"held_candidate_{item.action}",
-                    user_id=self.user.id,
+                    user_id=person_id(self.user),
                     organization_id=self.org_id,
                     entity_type="candidate_application",
                     entity_id=app.id,
@@ -3584,7 +3585,7 @@ class GroupService:
         # Log activity
         log = SystemLog(
             action="interview_scheduled",
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             organization_id=self.org_id,
             entity_type="candidate_application",
             entity_id=data.application_id,

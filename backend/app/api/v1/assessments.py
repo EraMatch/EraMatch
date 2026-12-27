@@ -1,6 +1,7 @@
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 
+from app.core.actor import person_id
 from app.api.deps import DbSession, RecruiterUser
 from app.schemas.assessments import AssessmentCreateRequest, AssessmentResponse
 from app.services.assessments import AssessmentService
@@ -21,7 +22,7 @@ async def create_assessment(
         # Using the current user's ID as the creator and their organization ID
         assessment = await service.create_assessment(
             request_data=request_data,
-            user_id=current_user.id,
+            user_id=person_id(current_user),
             organization_id=current_user.organization_id
         )
         
@@ -71,7 +72,7 @@ async def update_assessment(
         assessment = await service.update_assessment(
             assessment_id=assessment_id,
             request_data=request_data,
-            user_id=current_user.id,
+            user_id=person_id(current_user),
             organization_id=current_user.organization_id
         )
         

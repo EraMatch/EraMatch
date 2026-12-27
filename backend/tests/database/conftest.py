@@ -127,7 +127,12 @@ class World:
             return row
 
         self.hr, self.other_hr = await user("hr"), await user("hr")
-        self.admin, self.tech = await user("admin"), await user("technical")
+        self.tech = await user("technical")
+        # like AuthService: the admin signs in as the organization, there is no user row
+        self.admin = OrganizationUser(
+            id=self.org.id, organization_id=self.org.id, email=self.org.admin_email, password_hash="x",
+            first_name=tag, last_name="", role="admin", status="active",
+        )
         project = Project(organization_id=self.org.id, name="project")
         await self.add(project)
         self.position = Position(

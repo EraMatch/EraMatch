@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
+from app.core.actor import person_id
 from app.api.deps import DbSession, RecruiterUser
 from app.integrations import llm
 from app.models import GradingCheckSet, GroupStageConfig
@@ -72,7 +73,7 @@ async def check_status(request: StatusRequest, current_user: RecruiterUser, sess
 
 @router.post("/generate", status_code=201)
 async def generate_checks(request: GenerateChecksRequest, current_user: RecruiterUser, session: DbSession):
-    organization_id, user_id = current_user.organization_id, current_user.id
+    organization_id, user_id = current_user.organization_id, person_id(current_user)
     latest = (
         await session.execute(store.versions_query(organization_id, request.question_text).limit(1))
     ).scalars().first()
@@ -138,7 +139,7 @@ async def approve_checks(
         raise HTTPException(422, str(exc))
     organization_id = current_user.organization_id
     row.status = "approved"
-    row.approved_by_user_id = current_user.id
+    row.approved_by_user_id = person_id(current_user)
     row.approved_at = datetime.utcnow()
     session.add(row)
     await session.commit()
