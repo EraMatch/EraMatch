@@ -62,7 +62,7 @@ export function GroupDeleteModal({
               <Trash2 className="text-red-600" size={28} />
             </div>
             <DialogTitle className="font-['Arimo',sans-serif] text-[24px] font-bold text-red-800 mb-2">
-              Archive Group?
+              Delete group?
             </DialogTitle>
             <DialogDescription className="font-['Arimo',sans-serif] text-[15px] text-red-700 max-w-[360px]">
               You are about to archive <strong>{groupName}</strong>. This group contains <strong>{candidateCount}</strong> candidates.

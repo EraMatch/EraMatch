@@ -1502,11 +1502,11 @@ class GroupService:
     async def delete_group(self, group_id: UUID, request: GroupDeleteRequest) -> None:
         """Improved group deletion with configurable candidate actions."""
         group = await self._get_group(group_id)
+        await results.check_decider(self.session, self.user, group)
 
         # 1. Handle candidates
         if request.action == "reject":
-            # a rejection is a decision: same right and same record as anywhere else
-            await results.check_decider(self.session, self.user, group)
+            # a rejection is a decision, recorded the same as anywhere else
             apps_res = await self.session.execute(
                 select(CandidateApplication).where(
                     CandidateApplication.group_id == group_id,
@@ -1582,6 +1582,7 @@ class GroupService:
         a duplicate final-decision email to anyone who was rejected mid-pipeline.
         """
         group = await self._get_group(group_id)
+        await results.check_decider(self.session, self.user, group)
 
         # Validate every stage is closed
         stages_res = await self.session.execute(
@@ -1651,6 +1652,7 @@ class GroupService:
     async def rename_group(self, group_id: UUID, new_name: str) -> GroupDetailResponse:
         """Rename a group."""
         group = await self._get_group(group_id)
+        await results.check_decider(self.session, self.user, group)
         group.group_name = new_name
         self.session.add(group)
         await self.session.commit()
@@ -3139,6 +3141,8 @@ class GroupService:
     async def update_group(self, group_id: UUID, data: GroupUpdateRequest) -> GroupDetailResponse:
         """Update a group."""
         group = await self._get_group(group_id)
+        if data.name or data.status:
+            await results.check_decider(self.session, self.user, group)
 
         # Only technical recruiters can modify the filtration flow
         if data.filtration_flow is not None:

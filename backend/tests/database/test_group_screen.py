@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
 from app.models import LiV2Session
-from app.schemas.group import CandidateNoteCreate, GroupDeleteRequest, ScheduleInterviewRequest
+from app.schemas.group import CandidateNoteCreate, GroupDeleteRequest, GroupUpdateRequest, ScheduleInterviewRequest
 
 pytestmark = pytest.mark.asyncio
 
@@ -81,3 +81,18 @@ async def frozen_setup(world):
     rubric = await world.add(LiV2Rubric(**ids))
     await world.add(LiV2Bank(rubric_id=rubric.id, **ids))
     await world.db.commit()
+
+
+@pytest.mark.parametrize("who", ["tech", "other_hr"])
+async def test_only_a_decider_can_change_or_remove_the_group(world, who):
+    service = world.service(getattr(world, who))
+    group = world.group.id
+    for call in (
+        lambda: service.rename_group(group, "x"),
+        lambda: service.update_group(group, GroupUpdateRequest(name="x")),
+        lambda: service.archive_group(group, False),
+        lambda: service.delete_group(group, GroupDeleteRequest(action="release")),
+    ):
+        with pytest.raises(ForbiddenException):
+            await call()
+    assert (await world.service().rename_group(group, "new name")).name == "new name"
