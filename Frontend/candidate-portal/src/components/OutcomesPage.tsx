@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { candidateService, type Outcome } from '../services/candidate.service';
-import { describeOutcome } from '../utils/outcomes';
+import { canAnswerOffer, describeOutcome } from '../utils/outcomes';
 import { m3 } from '../styles/m3';
 
 function OfferActions({ offerId }: { offerId: string }) {
@@ -50,7 +50,7 @@ function OutcomeCard({ outcome }: { outcome: Outcome }) {
                 {outcome.updated_at && ` · updated ${new Date(outcome.updated_at).toLocaleDateString()}`}
             </p>
             <p className="mt-3 text-sm">{next}</p>
-            {outcome.state === 'offer' && outcome.offer_id && <OfferActions offerId={outcome.offer_id} />}
+            {canAnswerOffer(outcome) && <OfferActions offerId={outcome.offer_id!} />}
         </li>
     );
 }
