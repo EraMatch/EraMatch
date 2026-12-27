@@ -8,6 +8,8 @@ from decimal import Decimal
 
 import bcrypt
 
+from app.services.grading.store import question_hash
+
 from . import catalog, cvbuild, people
 from .core import ANCHOR, CONSENT_VERSION, Dataset, cv_sentences, day, later, similarity, slug
 from .github import build_account, login_for
@@ -148,6 +150,12 @@ class Builder:
                           for i, c in enumerate(item["checks"])]
                 config = {"rubric": item["reference"], "rubric_yes_no_checks": checks, "max_words": 500}
                 answer, points = {"reference_answer": item["reference"]}, CHECK_POINTS * len(checks)
+                tech = self.staff[org_key, "tech"]
+                ds.add("grading_check_sets", check_set_id=ds.uid("checks", org_key, position_key, n),
+                       organization_id=ds.uid("org", org_key), question_hash=question_hash(item["text"]),
+                       question_text=item["text"], version=1, status="approved",
+                       checks=[{"id": str(c["id"]), "text": c["check"], "weight": c["weight"]} for c in checks],
+                       created_by_user_id=tech, approved_by_user_id=tech, approved_at=day(9, 6), created_at=day(9, 5))
             else:
                 cases = [{"input": i, "expected": e} for i, e in item["cases"]]
                 config = {"language": item["language"], "starter_code": item["starter"], "test_cases": cases}
@@ -303,6 +311,16 @@ class Builder:
 
     # ---------- one stage of one candidate
 
+    @staticmethod
+    def grading_meta(who, grading):
+        if grading not in ("graded", "needs_review"):
+            return None
+        meta = {"model": MODEL, "prompt_version": "factory-1",
+                "language": "mixed" if who["language"] == "ar-en" else who["language"]}
+        if grading == "needs_review":
+            meta["review_reason"] = "graders_disagree"
+        return meta
+
     def stage(self, ctx, who, stage, state, decision, evidence, cursor):
         ds, rng, key = self.ds, who["rng"], who["key"]
         org_key, app_id, org_id = who["org"], who["app"], ctx["org_id"]
@@ -358,7 +376,7 @@ class Builder:
             "human_score_at": later(rng, graded_at, 60, 600) if human is not None else None,
             "pass_mark": pass_mark,
             "grading_error": "the grading service did not answer" if grading == "grading_failed" else None,
-            "grading_meta": {"model": MODEL, "prompt_version": "factory-1"} if grading == "graded" else None,
+            "grading_meta": self.grading_meta(who, grading),
             "decision": applied_decision, "decision_reason": reason,
             "decision_by": hr if decided_at else None, "decision_at": decided_at, "decision_sent_at": sent_at,
             "result_origin": "human" if human is not None else "ai" if ai_score is not None else "unknown",
