@@ -1,7 +1,7 @@
 """separate grading, human score and decision
 
-Revision ID: 0003_candidate_results
-Revises: 0002
+Revision ID: 0006
+Revises: 0005
 
 Safe to repeat, like 0002.
 """
@@ -9,8 +9,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0003_candidate_results"
-down_revision = "0002"
+revision = "0006"
+down_revision = "0005"
 branch_labels = None
 depends_on = None
 

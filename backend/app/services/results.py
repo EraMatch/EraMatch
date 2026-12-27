@@ -46,6 +46,7 @@ from app.models import (
 )
 from app.schemas.results import HistoryItem
 from app.services.email import EmailService
+from app.services.grading.engine import stage_meta
 
 logger = logging.getLogger(__name__)
 
@@ -455,7 +456,7 @@ async def record_assessment(session: AsyncSession, session_id: UUID, finished: b
     if not finished:
         status = "grading"
     elif open_answers:
-        states = [(a.answer_data or {}).get("grading_status") if isinstance(a.answer_data, dict) else None for a in open_answers]
+        states = [_saved(a.answer_data).get("grading_status") for a in open_answers]
         # one that failed can be retried, so it goes before the ones that need a person
         status = "needs_review" if all(s == "needs_review" for s in states) else "grading_failed"
         what = "need a person to grade them" if status == "needs_review" else "could not be graded"
@@ -468,9 +469,15 @@ async def record_assessment(session: AsyncSession, session_id: UUID, finished: b
         attempt.total_points = int(earned)
     attempt.total_score = None if score is None else Decimal(str(round(score, 2)))
     if stage is not None:
-        await record_grading(session, attempt.application_id, stage.stage_id, status, score, error)
+        gradings = [g for a in answers if (g := _saved(a.answer_data).get("grading"))]
+        meta = stage_meta(gradings, status == "needs_review") if finished else None
+        await record_grading(session, attempt.application_id, stage.stage_id, status, score, error, meta)
     await session.flush()
     return status
+
+
+def _saved(value) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _question_ids(questions) -> list[str]:
@@ -512,19 +519,28 @@ async def record_interview(session: AsyncSession, session_id: UUID) -> str | Non
     assigned = max(len(_question_ids(config.questions if config else None)), len(answers))
 
     waiting = [a for a in answers if a.processing_status in ("pending", "processing")]
-    failed = [a for a in answers if a not in waiting and (a.processing_status != "completed" or a.ai_score is None)]
+    gradings = [_saved(a.ai_feedback).get("grading") or {} for a in answers]
+    no_score = [(a, g) for a, g in zip(answers, gradings) if a not in waiting and (a.processing_status != "completed" or a.ai_score is None)]
+    review = [a for a, g in no_score if a.processing_status == "completed" and g.get("status") == "needs_review"]
+    failed = [a for a, _ in no_score if a not in review]
     status, score, error = "graded", None, None
     if waiting:
         status = "grading"
     elif failed:
         status, error = "grading_failed", f"{len(failed)} of {assigned} answers could not be graded"
+    elif review:
+        status, error = "needs_review", f"{len(review)} of {assigned} answers need a person to grade them"
     elif not answers:
         status, error = "needs_review", "no answers were received"
     else:
         score = sum(float(a.ai_score) for a in answers) / assigned
     attempt.overall_score = None if score is None else Decimal(str(round(score, 2)))
     if stage is not None:
-        meta = {"assigned": assigned, "answered": len(answers)}
+        meta = {
+            "assigned": assigned,
+            "answered": len(answers),
+            **stage_meta([g for g in gradings if g], status == "needs_review"),
+        }
         await record_grading(session, attempt.application_id, stage.stage_id, status, score, error, meta)
     await session.flush()
     return status

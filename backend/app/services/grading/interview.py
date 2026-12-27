@@ -7,10 +7,7 @@ from app.services.grading.engine import (
     GradeResult,
     grade,
     language_of,
-    overall_language,
-    stage_reason,
 )
-from app.services.grading.record import record_grading
 
 
 def organization_of(cursor, response_id: str):
@@ -81,54 +78,3 @@ def answer_feedback(result: GradeResult) -> dict:
         ],
         "grading": result.as_dict(),
     }
-
-
-def report_session(cursor, session_id) -> None:
-    """once every answer is processed, tell the results service how the stage went."""
-    cursor.execute(
-        """
-        SELECT ir.processing_status, ir.ai_score, ir.ai_feedback
-        FROM interview_responses ir
-        WHERE ir.session_id = %s AND ir.processing_status <> 'cancelled'
-        """,
-        (session_id,),
-    )
-    rows = cursor.fetchall()
-    if not rows or any(status not in ("completed", "failed") for status, _, _ in rows):
-        return
-    failed = [f for status, _, f in rows if status == "failed" or (f or {}).get("grading", {}).get("status") == "grading_failed"]
-    scores = [float(score) for _, score, _ in rows if score is not None]
-    if failed:
-        status = "grading_failed"
-    else:
-        status = "graded" if len(scores) == len(rows) else "needs_review"
-    gradings = [(f or {}).get("grading") or {} for _, _, f in rows]
-    meta = {
-        "model": ", ".join(sorted({m for g in gradings for m in g.get("models", [])})),
-        "prompt_version": next((g["prompt_version"] for g in gradings if g.get("prompt_version")), None),
-        "checks": [g.get("checks", []) for g in gradings],
-        "language": overall_language(g.get("language") for g in gradings),
-    }
-    if status == "needs_review":
-        meta["review_reason"] = stage_reason(g.get("reason") for g in gradings)
-    cursor.execute(
-        """
-        SELECT oi.application_id, gps.stage_id
-        FROM ongoing_interviews oi
-        JOIN candidate_applications ca ON ca.application_id = oi.application_id
-        JOIN group_pipeline_stages gps ON gps.group_id = ca.group_id AND gps.stage_type = 'ai_interview'
-        WHERE oi.session_id = %s
-        """,
-        (session_id,),
-    )
-    for application_id, stage_id in cursor.fetchall():
-        asyncio.run(
-            record_grading(
-                application_id,
-                stage_id,
-                status,
-                score=round(sum(scores) / len(scores), 1) if status == "graded" else None,
-                error=(failed[0] or {}).get("error") if failed else None,
-                meta=meta,
-            )
-        )

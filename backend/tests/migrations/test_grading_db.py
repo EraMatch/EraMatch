@@ -23,7 +23,8 @@ from app.api.v1.candidate_assessment import _background_grade_session  # noqa: E
 from app.core.config import settings  # noqa: E402
 from app.db import migrations  # noqa: E402
 from app.integrations import llm  # noqa: E402
-from app.services.grading import assessment, interview, store  # noqa: E402
+from app.services import results  # noqa: E402
+from app.services.grading import interview, store  # noqa: E402
 from tests.migrations.test_migrations import database  # noqa: E402,F401
 
 QUESTION = "How do you speed up a slow page?"
@@ -85,19 +86,11 @@ def seed(engine):
 async def test_essay_waits_for_approved_checks_then_scores(database, monkeypatch):  # noqa: F811
     migrations.upgrade()
     ids = seed(database)
-    recorded = []
-
-    reasons = []
-
-    async def record(application_id, stage_id, status, score=None, error=None, meta=None, session=None):
-        recorded.append((status, score))
-        reasons.append(meta.get("review_reason"))
 
     async def complete(task, messages, **kwargs):
         verdicts = [{"id": str(i), "verdict": "met", "quote": "add an index"} for i in range(1, 5)]
         return {"data": {"checks": verdicts}, "provider": "fake", "model": task}
 
-    monkeypatch.setattr(assessment, "record_grading", record)
     monkeypatch.setattr(llm, "complete", complete)
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
     sessions = lambda: AsyncSession(engine, expire_on_commit=False)  # noqa: E731
@@ -113,10 +106,16 @@ async def test_essay_waits_for_approved_checks_then_scores(database, monkeypatch
                 ]
             )
 
+    def stage():
+        with database.connect() as c:
+            status, meta = c.execute(
+                text("SELECT grading_status, grading_meta FROM candidate_pipeline_progress")
+            ).one()
+        return status, meta.get("review_reason"), meta.get("language")
+
     await _background_grade_session(ids["session"])
     assert scores() == (None, None)
-    assert recorded == [("needs_review", None)]
-    assert reasons == ["checks_not_approved"]
+    assert stage() == ("needs_review", "checks_not_approved", "en")
 
     author, stranger = User(ids["org"], ids["user"]), User(ids["other"], None)
     async with sessions() as session:
@@ -156,7 +155,7 @@ async def test_essay_waits_for_approved_checks_then_scores(database, monkeypatch
 
     await _background_grade_session(ids["session"])
     assert [float(v) for v in scores()] == [10, 100]
-    assert recorded[-1] == ("graded", 100)
+    assert stage() == ("graded", None, "en")
 
     # the same approved set grades a transcript of this question
     with database.begin() as c:
@@ -194,8 +193,7 @@ async def test_essay_waits_for_approved_checks_then_scores(database, monkeypatch
         raw.close()
     assert (unclear.status, unclear.score, unclear.reason) == ("needs_review", None, "low_transcript_quality")
 
-    # the stage is reported once every answer is processed
-    monkeypatch.setattr(interview, "record_grading", record)
+    # the stage is totalled once every answer is processed
     with database.begin() as c:
         c.execute(text("SET session_replication_role = replica"))
         c.execute(
@@ -205,9 +203,17 @@ async def test_essay_waits_for_approved_checks_then_scores(database, monkeypatch
         c.execute(
             text("UPDATE interview_responses SET processing_status = 'completed', ai_score = 75, ai_feedback = '{}'")
         )
-    raw = database.raw_connection()
-    try:
-        await __import__("asyncio").to_thread(interview.report_session, raw.cursor(), str(interview_id))
-    finally:
-        raw.close()
-    assert recorded[-1] == ("graded", 75)
+    async with sessions() as session:
+        assert await results.record_interview(session, interview_id) == "graded"
+        await session.commit()
+    assert scores()[1] == 75
+
+    # an answer that waits for a person is not a failure, and says why
+    with database.begin() as c:
+        waiting = '{"grading": {"status": "needs_review", "reason": "checks_not_approved", "language": "ar"}}'
+        c.execute(text("UPDATE interview_responses SET ai_score = NULL, ai_feedback = CAST(:f AS jsonb)"), {"f": waiting})
+    async with sessions() as session:
+        assert await results.record_interview(session, interview_id) == "needs_review"
+        await session.commit()
+    assert stage() == ("needs_review", "checks_not_approved", "ar")
+    assert scores()[1] is None

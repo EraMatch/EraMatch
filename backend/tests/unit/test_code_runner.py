@@ -210,7 +210,11 @@ def test_auto_grade_gives_no_score_when_it_cannot_grade(monkeypatch, tests, stat
         "question_snapshot": {"question_type": "coding", "question_config": {"test_cases": tests}},
     }])
 
-    assert asyncio.run(candidate_assessment.auto_grade_answers(uuid4(), db)) == status
+    async def no_checks(*args):
+        return None, {}
+
+    monkeypatch.setattr(candidate_assessment.essay_grading, "load_checks", no_checks)
+    asyncio.run(candidate_assessment.auto_grade_answers(uuid4(), db))
     assert db.updates[0]["points_earned"] is None
     assert db.updates[0]["answer_data"]["grading_status"] == status
 

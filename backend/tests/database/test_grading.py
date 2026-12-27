@@ -10,6 +10,7 @@ from app.models import (
     AIInterviewConfig,
     CandidateAnswer,
     CandidateAssignedQuestion,
+    GradingCheckSet,
     InterviewResponse,
     LiV2Bank,
     LiV2Rubric,
@@ -17,7 +18,9 @@ from app.models import (
     OngoingAssessment,
     OngoingInterview,
 )
+from app.integrations import llm
 from app.services import results
+from app.services.grading import store
 from app.services.live_interview import judge
 
 pytestmark = pytest.mark.asyncio
@@ -68,26 +71,39 @@ async def attempt(world, *questions, max_points=20):
     return person, session
 
 
-class Service:
-    """Stands in for the ai service client."""
+async def approve(world):
+    checks = [{"id": str(i), "text": f"check {i}", "weight": 1} for i in range(1, 6)]
+    await world.add(
+        GradingCheckSet(
+            organization_id=world.org.id,
+            question_hash=store.question_hash("q"),
+            question_text="q",
+            version=1,
+            status="approved",
+            checks=checks,
+        )
+    )
+    await world.db.commit()
 
-    def __init__(self, status=200, points=8.0):
-        self.status, self.points = status, points
 
-    def __call__(self, *args, **kwargs):
-        return self
+def model_says(monkeypatch, met: int, quote: str = "answer"):
+    """Only the model is replaced: it finds this many of the five checks met."""
 
-    async def __aenter__(self):
-        return self
+    async def complete(task, messages, **kwargs):
+        verdicts = [
+            {"id": str(i), "verdict": "met" if i <= met else "not_met", "quote": quote if i <= met else ""}
+            for i in range(1, 6)
+        ]
+        return {"data": {"checks": verdicts}, "provider": "fake", "model": task}
 
-    async def __aexit__(self, *args):
-        return False
+    monkeypatch.setattr(llm, "complete", complete)
 
-    async def post(self, *args, **kwargs):
-        import httpx
 
-        body = {"points_earned": self.points, "score": self.points * 10, "feedback": "ok"}
-        return httpx.Response(self.status, json=body)
+def model_fails(monkeypatch, error=llm.AIUnavailable):
+    async def complete(*args, **kwargs):
+        raise error("down")
+
+    monkeypatch.setattr(llm, "complete", complete)
 
 
 RIGHT = ("mcq", {"correct_index": 1}, {"selected_option": 1})
@@ -95,6 +111,7 @@ ESSAY = ("essay", {}, {"text": "an answer that is long enough to be graded", "an
 
 
 async def test_submit_saves_no_score_until_grading_is_done(world, api, monkeypatch):
+    await approve(world)
     person, session = await attempt(world, RIGHT, ESSAY)
     later = []
 
@@ -113,23 +130,34 @@ async def test_submit_saves_no_score_until_grading_is_done(world, api, monkeypat
     assert (p.status, p.grading_status, p.score, p.passed) == ("completed", "grading", None, None)
     assert [UUID(str(i)) for i in later] == [session.id]
 
-    monkeypatch.setattr(candidate_assessment.httpx, "AsyncClient", Service(points=8.0))
+    model_says(monkeypatch, met=4)
     await grade(session.id)
     p = await world.progress(person)
     assert (p.grading_status, float(p.score), p.passed) == ("graded", 90.0, True)
 
 
 async def test_a_failed_essay_leaves_the_stage_without_a_score_and_can_be_retried(world, monkeypatch):
+    await approve(world)
     person, session = await attempt(world, RIGHT, ESSAY)
-    monkeypatch.setattr(candidate_assessment.httpx, "AsyncClient", Service(status=503))
+    model_fails(monkeypatch)
     await candidate_assessment._background_grade_session(session.id)
     p = await world.progress(person)
     assert (p.grading_status, p.score, p.passed) == ("grading_failed", None, None)
     assert p.grading_error == "1 of 2 answers could not be graded"
-    monkeypatch.setattr(candidate_assessment.httpx, "AsyncClient", Service(points=6.0))
+    model_says(monkeypatch, met=3)
     await candidate_assessment._background_grade_session(session.id)
     p = await world.progress(person)
     assert (p.grading_status, float(p.score), p.grading_error) == ("graded", 80.0, None)
+
+
+async def test_an_essay_without_approved_checks_waits_for_a_person(world, monkeypatch):
+    person, session = await attempt(world, RIGHT, ESSAY)
+    model_says(monkeypatch, met=5)
+    await candidate_assessment._background_grade_session(session.id)
+    p = await world.progress(person)
+    assert (p.grading_status, p.score) == ("needs_review", None)
+    assert p.grading_meta["review_reason"] == "checks_not_approved"
+    assert p.grading_error == "1 of 2 answers need a person to grade them"
 
 
 async def test_a_question_without_a_key_needs_a_person(world):
@@ -257,11 +285,8 @@ SPOKEN = (200, {"transcript": "hello", "confidence": 0.9})
 @pytest.mark.parametrize(
     "replies",
     [
-        {"transcribe": (500, {}), "evaluate": (200, {"score": 90})},
-        {"transcribe": (200, {"transcript": " "}), "evaluate": (200, {"score": 90})},
-        {"transcribe": SPOKEN, "evaluate": (500, {})},
-        {"transcribe": SPOKEN, "evaluate": (200, {"feedback": "no score"})},
-        {"transcribe": SPOKEN, "evaluate": (200, {"score": 400})},
+        {"transcribe": (500, {})},
+        {"transcribe": (200, {"transcript": " "})},
     ],
 )
 async def test_worker_failure_is_not_a_score(world, monkeypatch, database_url, replies):
@@ -276,9 +301,23 @@ async def test_worker_failure_is_not_a_score(world, monkeypatch, database_url, r
     assert (p.grading_status, p.score) == ("grading_failed", None)
 
 
-async def test_the_last_worker_brings_the_total(world, monkeypatch, database_url):
+@pytest.mark.parametrize("error", [llm.AIUnavailable, llm.AIInvalidOutput])
+async def test_a_model_failure_keeps_the_transcript_and_gives_no_score(world, monkeypatch, database_url, error):
+    await approve(world)
     person, session, rows = await interview(world, ("completed", 80), ("pending", None))
-    await run_worker(monkeypatch, database_url, rows[1], transcribe=SPOKEN, evaluate=(200, {"score": 60}))
+    model_fails(monkeypatch, error)
+    await run_worker(monkeypatch, database_url, rows[1], transcribe=SPOKEN)
+    await world.db.refresh(rows[1])
+    assert (rows[1].transcript, rows[1].ai_score) == ("hello", None)
+    p = await world.progress(person, "ai_interview")
+    assert (p.grading_status, p.score) == ("grading_failed", None)
+
+
+async def test_the_last_worker_brings_the_total(world, monkeypatch, database_url):
+    await approve(world)
+    person, session, rows = await interview(world, ("completed", 80), ("pending", None))
+    model_says(monkeypatch, met=3, quote="hello")
+    await run_worker(monkeypatch, database_url, rows[1], transcribe=SPOKEN)
     p = await world.progress(person, "ai_interview")
     assert (p.grading_status, float(p.score)) == ("graded", 70.0)
 

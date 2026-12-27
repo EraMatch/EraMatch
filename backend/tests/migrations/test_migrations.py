@@ -135,7 +135,7 @@ def test_existing_results_are_kept_with_unknown_origin(database):
             if moved:
                 c.execute(insert, {**row, "stage": ids["s2"], "status": "unlocked", "score": None, "passed": None})
 
-    command.upgrade(config, "0003_candidate_results")
+    command.upgrade(config, "0006")
 
     with database.connect() as c:
         rows = c.execute(
