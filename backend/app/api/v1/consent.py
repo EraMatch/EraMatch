@@ -45,7 +45,7 @@ def _consent_response(record) -> ConsentResponse:
 
 
 async def require_consent(candidate: CurrentCandidate, session: DbSession) -> None:
-    """for routes that receive recordings"""
+    """for routes that start a recorded stage or receive what it recorded"""
     if not await consent.get_consent(session, candidate.candidate_id):
         raise HTTPException(status_code=403, detail="Recording consent is required")
 

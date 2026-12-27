@@ -106,10 +106,17 @@ def assessment(db, two_orgs):
     return mine, other, {"assessment_id": str(test.id), "stage_id": str(stage.stage_id)}
 
 
+def give_consent(client, headers):
+    version = client.get("/api/v1/candidate/consent", headers=headers).json()["version"]
+    assert client.post("/api/v1/candidate/consent", json={"version": version}, headers=headers).status_code == 200
+
+
 def test_config_start_and_resume_send_no_grading_data(client, assessment):
     mine, other, body = assessment
     headers = mine.headers["candidate"]
     config = client.get(f"{BASE}/config", headers=headers)
+    assert client.post(f"{BASE}/start", json=body, headers=headers).status_code == 403  # no consent yet
+    give_consent(client, headers)
     started = client.post(f"{BASE}/start", json=body, headers=headers)
     resumed = client.post(f"{BASE}/start", json=body, headers=headers)
     after = client.get(f"{BASE}/config", headers=headers)
@@ -136,5 +143,6 @@ def test_config_start_and_resume_send_no_grading_data(client, assessment):
     for headers in (mine.headers["hr"], mine.headers["admin"], {}):
         assert client.get(f"{BASE}/config", headers=headers).status_code in (401, 422)
     theirs = other.headers["candidate"]
+    give_consent(client, theirs)
     assert client.get(f"{BASE}/config", headers=theirs).status_code == 404
     assert client.post(f"{BASE}/start", json=body, headers=theirs).status_code == 404

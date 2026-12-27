@@ -419,6 +419,8 @@ async def test_extra_time_opens_a_closed_interview(world, api):
 
     async def start():
         async with api(candidate=person.profile) as client:
+            version = (await client.get("/candidate/consent")).json()["version"]
+            await client.post("/candidate/consent", json={"version": version})
             return await client.post("/interview/start", json={"config_id": str(config.config_id)})
 
     assert (await start()).status_code >= 400

@@ -148,6 +148,21 @@ def _second_grader(plan: list, models: dict) -> list:
     return [p for p in plan if p not in first]
 
 
+def default_models() -> dict[str, str]:
+    """what each task uses when the organization chose nothing."""
+    out = {}
+    for task in TASKS:
+        plan = _plan(task, {}, None)
+        if task == "grading_b":
+            try:
+                plan = _second_grader(plan, {})
+            except SameGrader:
+                plan = []
+        if plan:
+            out[task] = " ".join(plan[0])
+    return out
+
+
 async def _throttle_nvidia() -> None:
     limit = settings.LLM_NVIDIA_RPM
     while limit > 0:
