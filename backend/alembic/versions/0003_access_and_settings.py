@@ -1,6 +1,6 @@
 """login attempts, ai settings and the technical admin permission
 
-Revision ID: 0004
+Revision ID: 0003
 Revises: 0002
 """
 import sqlalchemy as sa
