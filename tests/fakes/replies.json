@@ -1,0 +1,32 @@
+{
+  "default": {"ok": true},
+  "grading_a": {"checks": [{"id": 1, "verdict": "unclear", "quote": ""}]},
+  "grading_b": {"checks": [{"id": 1, "verdict": "unclear", "quote": ""}]},
+  "cv_parsing": {
+    "name": "Mariam Adel Fathy",
+    "email": "mariam.adel.fathy@example.com",
+    "skills": ["Python", "FastAPI", "PostgreSQL", "Docker"],
+    "experience_years": 6.3,
+    "education": [{"degree": "BSc Computer Science", "institution": "Cairo University", "year": 2020}],
+    "work_history": [{"title": "Backend Engineer", "company": "Delta Pay", "start_date": "2022-03", "end_date": null}]
+  },
+  "question_generation": {
+    "questions": [
+      {
+        "question_type": "essay",
+        "question_text": "Your API returns duplicate rows after a new join. How do you find out why?",
+        "rubric": "names the one to many join, checks row counts, fixes the query, adds a test",
+        "reference_answer": "Compare counts before and after the join, find the one to many side, aggregate or filter it, and test it."
+      }
+    ]
+  },
+  "question_critic": {"approved": true, "issues": [], "difficulty": 2},
+  "github_analysis": {
+    "relevanceScore": 72,
+    "summary": "Several maintained projects with tests and continuous integration.",
+    "strengths": ["tests next to the code", "incremental commits"],
+    "gaps": ["little evidence of work at scale"]
+  },
+  "interviewer": {"reply": "Thanks. Can you tell me what you would check first, and why?", "move_on": false},
+  "ranking": {"ranking": [], "notes": "no candidates were ranked"}
+}
