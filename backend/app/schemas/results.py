@@ -22,6 +22,7 @@ class ResultItem(BaseModel):
     pass_mark: float
     verdict: Verdict
     grading_error: str | None = None
+    review_reason: str | None = None
     unasked: list[str] = Field(default_factory=list)
     result_origin: str | None = None
     decision: Decision
@@ -85,13 +86,12 @@ class CloseRequest(BaseModel):
 class ClosePerson(BaseModel):
     application_id: UUID
     name: str
-    status: str
 
 
 class CloseResponse(BaseModel):
     stage: str
     preview: bool
-    not_completed: list[ClosePerson]
+    unfinished: list[ClosePerson]
     still_grading: int = 0
 
 
@@ -107,6 +107,9 @@ class PassMarkResponse(BaseModel):
 
 class HistoryItem(BaseModel):
     id: UUID
+    application_id: UUID
+    stage_id: UUID | None = None
+    actor_id: UUID | None = None
     type: str
     stage: str | None = None
     from_value: str | None = None
@@ -117,6 +120,10 @@ class HistoryItem(BaseModel):
     created_at: datetime
 
 
+class HistoryResponse(BaseModel):
+    items: list[HistoryItem]
+
+
 class CandidateOutcome(BaseModel):
     position_title: str
     stage: str
@@ -125,7 +132,7 @@ class CandidateOutcome(BaseModel):
     next_step: str | None = None
     offer_id: UUID | None = None
     offer_status: str | None = None
-    offer_expires_at: datetime | None = None
+    expires_at: datetime | None = None
 
 
 class OfferRespondRequest(BaseModel):
@@ -140,3 +147,15 @@ class OfferResponse(BaseModel):
     expires_at: datetime | None = None
     responded_at: datetime | None = None
     hired: bool = False
+
+
+class EvidenceItem(BaseModel):
+    question: str | None = None
+    answer: dict | list | str | None = None
+    score: float | None = None
+    max_score: float | None = None
+    error: str | None = None
+
+
+class WeightsRequest(BaseModel):
+    weights: dict[str, float]
