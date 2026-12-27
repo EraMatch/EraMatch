@@ -11,12 +11,13 @@ import json
 import logging
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
-from fastapi import APIRouter, HTTPException, BackgroundTasks, UploadFile, File, Form
+from fastapi import Depends, APIRouter, HTTPException, BackgroundTasks, UploadFile, File, Form
 from pydantic import BaseModel
 from sqlalchemy import text, bindparam, String
 from sqlalchemy.dialects.postgresql import UUID as pgUUID, JSONB
 
 from app.schemas.candidate_questions import CandidateInterviewQuestion
+from app.api.v1.consent import require_consent
 from app.api.deps import CurrentCandidate, DbSession
 from app.core.media import WORKER_LINK_TTL, sign_media
 from app.services import results
@@ -685,7 +686,7 @@ async def start_interview_session(
     )
 
 
-@router.post("/response", response_model=SubmitResponseResponse)
+@router.post("/response", response_model=SubmitResponseResponse, dependencies=[Depends(require_consent)])
 async def submit_video_response(
     background_tasks: BackgroundTasks,
     session: DbSession,
