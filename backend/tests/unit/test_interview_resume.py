@@ -24,7 +24,7 @@ async def test_retried_upload_updates_the_same_response(tmp_path, monkeypatch):
 
     result = await submit_video_response(
         background_tasks=MagicMock(), session=session, candidate=MagicMock(candidate_id=uuid4()),
-        session_id=uuid4(), question_id="q1", question_text="why", video=video, reference_answer=None,
+        session_id=uuid4(), question_id="q1", question_text="why", video=video,
     )
 
     assert result.response_id == str(previous)

@@ -9,7 +9,7 @@ export interface CheckSet {
     checks: Check[];
     model: string | null;
     approved_by_user_id: string | null;
-    approved_by_name?: string | null; // not sent by the api yet
+    approved_by_name?: string | null;
     approved_at: string | null;
 }
 
