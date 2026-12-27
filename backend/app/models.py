@@ -422,6 +422,28 @@ class CandidateStageProgress(SQLModel, table=True):
     started_at: datetime | None = Field(default=None)
     completed_at: datetime | None = Field(default=None)
     acceptance_result: dict | None = Field(default=None, sa_column=Column(JSONB))
+    # written only by app/services/results.py, like score and passed above
+    grading_status: str = Field(
+        default="not_started", max_length=20, sa_column_kwargs={"server_default": "not_started"}
+    )
+    ai_score: Decimal | None = Field(default=None)
+    human_score: Decimal | None = Field(default=None)
+    human_score_reason: str | None = Field(default=None, sa_column=Column(Text))
+    human_score_by: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    human_score_at: datetime | None = Field(default=None)
+    pass_mark: Decimal | None = Field(default=None)
+    grading_error: str | None = Field(default=None, sa_column=Column(Text))
+    grading_meta: dict | None = Field(default=None, sa_column=Column(JSONB))
+    decision: str = Field(
+        default="undecided", max_length=20, sa_column_kwargs={"server_default": "undecided"}
+    )
+    decision_reason: str | None = Field(default=None, sa_column=Column(Text))
+    decision_by: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    decision_at: datetime | None = Field(default=None)
+    decision_sent_at: datetime | None = Field(default=None)
+    result_origin: str | None = Field(default=None, max_length=10)  # ai, human, unknown
+    # extra time given by a recruiter, also after the stage is closed
+    extended_until: datetime | None = Field(default=None)
 
 
 # =============================================================================
@@ -1605,4 +1627,23 @@ class GradingCheckSet(SQLModel, table=True):
     created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
     approved_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
     approved_at: datetime | None = Field(default=None)
+
+
+class ApplicationEvent(SQLModel, table=True):
+    """One row per change to a result, decision or offer. Never updated."""
+
+    __tablename__ = "application_events"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id", index=True)
+    application_id: UUID = Field(
+        foreign_key="candidate_applications.application_id", index=True
+    )
+    stage_id: UUID | None = Field(default=None, foreign_key="group_pipeline_stages.stage_id")
+    type: str = Field(max_length=40)
+    from_value: str | None = Field(default=None, sa_column=Column(Text))
+    to_value: str | None = Field(default=None, sa_column=Column(Text))
+    reason: str | None = Field(default=None, sa_column=Column(Text))
+    actor_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    actor_type: str = Field(default="system", max_length=10)  # person, system, ai
     created_at: datetime = Field(default_factory=datetime.utcnow)

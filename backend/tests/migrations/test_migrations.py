@@ -88,3 +88,74 @@ def test_second_deploy_waits_for_the_first(database):
         assert done.wait(30)
         worker.join()
     check(database)
+
+
+def test_existing_results_are_kept_with_unknown_origin(database):
+    config = migrations.alembic_config()
+    command.upgrade(config, "0002")
+    ids = {k: str(uuid.uuid4()) for k in ("org", "project", "position", "group", "s1", "s2")}
+    # name: (application status, stage status, score, passed, has next stage)
+    people = {
+        "moved": ("screening", "completed", 82, True, True),
+        "waiting": ("screening", "completed", 82, True, False),
+        "rejected": ("rejected", "completed", 0, False, False),
+        "held": ("holded", "completed", 75, False, False),
+        "timed_out": ("screening", "completed", None, False, False),
+        "working": ("screening", "in_progress", None, None, False),
+    }
+    with database.begin() as c:
+        c.execute(text("SET session_replication_role = replica"))  # only the tables under test
+        c.execute(
+            text(
+                "INSERT INTO group_pipeline_stages (stage_id, group_id, organization_id, stage_type, "
+                "stage_order, state, created_at, updated_at) VALUES "
+                "(:s1, :group, :org, 'assessment', 1, 'active', now(), now()), "
+                "(:s2, :group, :org, 'ai_interview', 2, 'not_started', now(), now())"
+            ),
+            ids,
+        )
+        apps = {}
+        for name, (app_status, status, score, passed, moved) in people.items():
+            apps[name] = str(uuid.uuid4())
+            row = {**ids, "app": apps[name], "person": str(uuid.uuid4()), "app_status": app_status,
+                   "status": status, "score": score, "passed": passed}
+            c.execute(
+                text(
+                    "INSERT INTO candidate_applications (application_id, candidate_id, position_id, group_id, "
+                    "organization_id, status, applied_at, is_deleted) "
+                    "VALUES (:app, :person, :position, :group, :org, :app_status, now(), false)"
+                ),
+                row,
+            )
+            insert = text(
+                "INSERT INTO candidate_pipeline_progress (progress_id, application_id, stage_id, status, score, passed) "
+                "VALUES (gen_random_uuid(), :app, :stage, :status, :score, :passed)"
+            )
+            c.execute(insert, {**row, "stage": ids["s1"]})
+            if moved:
+                c.execute(insert, {**row, "stage": ids["s2"], "status": "unlocked", "score": None, "passed": None})
+
+    command.upgrade(config, "0003_candidate_results")
+
+    with database.connect() as c:
+        rows = c.execute(
+            text(
+                "SELECT application_id, grading_status, ai_score, score, passed, decision, result_origin, "
+                "decision_by FROM candidate_pipeline_progress WHERE stage_id = :s1"
+            ),
+            ids,
+        ).mappings()
+        found = {str(r["application_id"]): r for r in rows}
+    got = {n: (found[a]["grading_status"], found[a]["decision"], found[a]["result_origin"]) for n, a in apps.items()}
+    assert got == {
+        "moved": ("graded", "advanced", "unknown"),
+        "waiting": ("graded", "undecided", "unknown"),
+        "rejected": ("graded", "rejected", "unknown"),
+        "held": ("graded", "held", "unknown"),
+        "timed_out": ("not_completed", "undecided", "unknown"),
+        "working": ("in_progress", "undecided", None),
+    }
+    for name, (_, _, score, passed, _) in people.items():
+        row = found[apps[name]]
+        assert (row["score"], row["ai_score"], row["passed"]) == (score, score, passed)
+        assert row["decision_by"] is None
