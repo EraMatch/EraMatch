@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { Home, Briefcase, Users, Settings, Bell, BookOpen, LogOut, ClipboardCheck, AlertTriangle, Activity, ClipboardList, User, WandSparkles, ChevronRight, Sparkles } from 'lucide-react';
+import { Home, Briefcase, Users, Settings, Bell, BookOpen, LogOut, ClipboardCheck, AlertTriangle, Activity, ClipboardList, User, WandSparkles, ChevronRight, Sparkles, BarChart3 } from 'lucide-react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { api } from '../../../services/api';
 import { authService } from '../../../services/auth.service';
@@ -233,6 +233,10 @@ export function Sidebar() {
         {/* Candidates Button */}
         <NavLink to="/recruiter/candidates" className={({ isActive }) => getLinkClass(isActive)} title="Candidates">
           <Users size={24} />
+        </NavLink>
+
+        <NavLink to="/recruiter/analytics" className={({ isActive }) => getLinkClass(isActive)} title="Analytics">
+          <BarChart3 size={24} />
         </NavLink>
 
         {/* Question Bank Button - Technical Only */}

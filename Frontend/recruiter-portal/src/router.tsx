@@ -22,6 +22,7 @@ import { QuestionBankPage } from './components/recruiter/assessments/QuestionBan
 import { CandidateProfile } from './components/recruiter/candidates/CandidateProfile';
 import { CandidateGitHubAnalysisReviewPage } from './components/recruiter/candidates/CandidateGitHubAnalysisReviewPage';
 import { CandidateQAGAuditPage } from './components/recruiter/candidates/CandidateQAGAuditPage';
+import { AnalyticsPage } from './components/recruiter/analytics/AnalyticsPage';
 import { AlertsNotifications } from './components/common/AlertsNotifications';
 import { EnhancedGroupOverviewV2 } from './components/recruiter/groups/EnhancedGroupOverviewV2';
 import { GroupPageShell } from './components/recruiter/groups/results/GroupPageShell';
@@ -419,6 +420,17 @@ export const router = createBrowserRouter([
         errorElement: <ErrorPage />,
     },
     {
+        path: "/admin/analytics",
+        element: (
+            <AdminProtectedRoute>
+                <AdminLayout>
+                    <AnalyticsPage />
+                </AdminLayout>
+            </AdminProtectedRoute>
+        ),
+        errorElement: <ErrorPage />,
+    },
+    {
         path: "/admin/requests",
         element: (
             <AdminProtectedRoute>
@@ -515,6 +527,7 @@ export const router = createBrowserRouter([
         children: [
             { path: "dashboard", element: <DashboardWrapper />, errorElement: <ErrorPage /> },
             { path: "projects", element: <ProjectsPageWrapper /> },
+            { path: "analytics", element: <AnalyticsPage /> },
             { path: "project/:projectId", element: <ProjectDetailWrapper /> },
             { path: "position/:positionId", element: <PositionDetailWrapper /> },
             { path: "group/:groupId", element: <GroupOverviewWrapper /> },

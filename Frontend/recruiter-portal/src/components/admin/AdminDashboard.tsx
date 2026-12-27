@@ -41,6 +41,8 @@ import { Logo } from '../common/Logo';
 import { AdminProjectModal } from './AdminProjectModal';
 import { AdminPositionModal } from './AdminPositionModal';
 import LoadingSpinner from '../common/LoadingSpinner';
+import { GroupInsights } from './GroupInsights';
+import { ErrorState } from '../recruiter/analytics/states';
 
 interface AdminDashboardProps {
   onSignOut: () => void;
@@ -64,7 +66,7 @@ export function AdminDashboard({ onSignOut, initialView = 'dashboard' }: AdminDa
   const queryClient = useQueryClient();
 
   // Data via TanStack Query
-  const { data: dashboardStats, isLoading: statsLoading } = useAdminDashboard();
+  const { data: dashboardStats, isLoading: statsLoading, error: statsError, refetch: refetchStats } = useAdminDashboard();
   const { data: pendingRequests = [] } = useAdminPendingRequests();
 
   const isLoading = statsLoading;
@@ -73,11 +75,13 @@ export function AdminDashboard({ onSignOut, initialView = 'dashboard' }: AdminDa
   const jobPositions: JobPosition[] = (dashboardStats?.jobPositions ?? []) as JobPosition[];
   const positionGroups: PositionGroup[] = (dashboardStats?.positionGroups ?? []) as PositionGroup[];
   const [pipelineData, setPipelineData] = useState<any[]>([]);
+  const [pipelineError, setPipelineError] = useState('');
   const pendingRequestsCount: number = pendingRequests?.length ?? 0;
 
   // Local state kept for group analytics (conditional, view-dependent)
   const [groupAnalytics, setGroupAnalytics] = useState<any>(null);
   const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState('');
 
   // Modal states
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
@@ -90,22 +94,22 @@ export function AdminDashboard({ onSignOut, initialView = 'dashboard' }: AdminDa
     queryClient.invalidateQueries({ queryKey: queryKeys.admin.requests() });
   }, [queryClient]);
 
+  const loadGroupAnalytics = useCallback(async (groupId: string) => {
+    setLoadingAnalytics(true);
+    setGroupAnalytics(null);
+    setAnalyticsError('');
+    try {
+      setGroupAnalytics(await api.admin.getGroupAnalytics(groupId));
+    } catch (error) {
+      setAnalyticsError(error instanceof Error ? error.message : 'Unknown error');
+    } finally {
+      setLoadingAnalytics(false);
+    }
+  }, []);
+
   useEffect(() => {
-    const fetchGroupAnalytics = async () => {
-      if (viewMode === 'insights' && selectedGroup) {
-        setLoadingAnalytics(true);
-        try {
-          const analytics = await api.admin.getGroupAnalytics(selectedGroup.id.toString());
-          setGroupAnalytics(analytics);
-        } catch (error) {
-          toast.error('Failed to load group analytics');
-        } finally {
-          setLoadingAnalytics(false);
-        }
-      }
-    };
-    fetchGroupAnalytics();
-  }, [viewMode, selectedGroup]);
+    if (viewMode === 'insights' && selectedGroup) loadGroupAnalytics(selectedGroup.id.toString());
+  }, [viewMode, selectedGroup, loadGroupAnalytics]);
 
   // Project/Position-specific pipeline data
   useEffect(() => {
@@ -114,6 +118,7 @@ export function AdminDashboard({ onSignOut, initialView = 'dashboard' }: AdminDa
 
   useEffect(() => {
     const fetchFunnel = async () => {
+      setPipelineError('');
       try {
         if (selectedPositionForGroups) {
           // Position-level funnel
@@ -131,7 +136,8 @@ export function AdminDashboard({ onSignOut, initialView = 'dashboard' }: AdminDa
           setPipelineData(api.admin.transformPipelineData(params));
         }
       } catch (error) {
-        console.error('Failed to fetch funnel data:', error);
+        setPipelineData([]);
+        setPipelineError(error instanceof Error ? error.message : 'Unknown error');
       }
     };
     fetchFunnel();
@@ -156,65 +162,6 @@ export function AdminDashboard({ onSignOut, initialView = 'dashboard' }: AdminDa
       .filter(group => group.position_id && projectPositionIds.has(group.position_id))
       .reduce((sum, group) => sum + toNumber(group.candidateCount ?? group.candidatesCount), 0);
     return toPercentage(candidatesInGroups, project.applicantsCount);
-  };
-
-  const toSnakeCase = (value: string) => value.replace(/[A-Z]/g, m => `_${m.toLowerCase()}`);
-
-  const readMetricFromEntry = (entry: any, metricKey: string): number | null => {
-    if (!entry || typeof entry !== 'object') return null;
-    const metricSnake = toSnakeCase(metricKey);
-    const direct = entry[metricKey] ?? entry[metricSnake];
-    if (direct != null) return toNumber(direct);
-    const nested = entry.metrics?.[metricKey] ?? entry.metrics?.[metricSnake];
-    if (nested != null) return toNumber(nested);
-    return null;
-  };
-
-  const getSeriesForMetric = (metricKey: string): Array<{ timestamp: number; value: number }> => {
-    const containers = [globalStats, globalStats?.analytics].filter(Boolean);
-    const candidateKeys = [
-      'snapshots', 'history', 'timeSeries', 'timeseries', 'trend', 'trends',
-      'weeklySnapshots', 'monthlySnapshots', 'weekly', 'monthly'
-    ];
-
-    const allSeries: Array<{ timestamp: number; value: number }> = [];
-
-    containers.forEach((container: any) => {
-      candidateKeys.forEach(key => {
-        const arr = container?.[key];
-        if (!Array.isArray(arr)) return;
-        arr.forEach((entry: any) => {
-          const dateValue = entry?.date || entry?.timestamp || entry?.created_at || entry?.periodStart;
-          const timestamp = dateValue ? new Date(dateValue).getTime() : Number.NaN;
-          const value = readMetricFromEntry(entry, metricKey);
-          if (Number.isFinite(timestamp) && value != null) {
-            allSeries.push({ timestamp, value });
-          }
-        });
-      });
-    });
-
-    return allSeries.sort((a, b) => b.timestamp - a.timestamp);
-  };
-
-  const getTrendDelta = (metricKey: string) => {
-    const series = getSeriesForMetric(metricKey);
-    if (series.length < 2) return { wow: null as number | null, mom: null as number | null };
-
-    const latest = series[0].value;
-    const previousWeek = series[1]?.value;
-    const previousMonth = series[4]?.value ?? null;
-
-    return {
-      wow: previousWeek != null ? latest - previousWeek : null,
-      mom: previousMonth != null ? latest - previousMonth : null
-    };
-  };
-
-  const formatDelta = (value: number | null, suffix = '') => {
-    if (value == null) return null;
-    const rounded = Math.abs(value) >= 10 ? value.toFixed(0) : value.toFixed(1);
-    return `${value >= 0 ? '+' : ''}${rounded}${suffix}`;
   };
 
   const hasPriorityFilter = (filter: PriorityFilter) => priorityFilters.includes(filter);
@@ -338,7 +285,7 @@ ${stageRows}`;
     toast.success('Position insights exported successfully!');
   };
 
-  // If viewing group insights, show group-level analytics with phase-specific metrics
+  // group level analytics
   if (viewMode === 'insights' && selectedGroup) {
     if (loadingAnalytics) {
       return (
@@ -350,658 +297,22 @@ ${stageRows}`;
 
     if (!groupAnalytics) {
       return (
-        <div className="flex flex-col items-center justify-center min-h-[400px] text-center">
+        <div role="alert" className="flex flex-col items-center justify-center min-h-[400px] text-center">
           <AlertTriangle className="w-12 h-12 text-amber-500 mb-4" />
           <h3 className="text-lg font-medium text-gray-900 mb-2">Failed to load analytics</h3>
-          <p className="text-gray-500 mb-6">Unable to fetch insights for this group.</p>
-          <Button
-            onClick={() => {
-              setLoadingAnalytics(true);
-              api.admin.getGroupAnalytics(selectedGroup.id.toString())
-                .then(analytics => setGroupAnalytics(analytics))
-                .catch(() => toast.error('Retry failed'))
-                .finally(() => setLoadingAnalytics(false));
-            }}
-          >
-            Retry
-          </Button>
-          <Button
-            variant="ghost"
-            className="mt-4"
-            onClick={() => setViewMode('groups')}
-          >
-            Back to Groups
-          </Button>
+          <p className="text-gray-500 mb-6">{analyticsError || 'Unable to fetch insights for this group.'}</p>
+          <Button onClick={() => loadGroupAnalytics(selectedGroup.id.toString())}>Retry</Button>
+          <Button variant="ghost" className="mt-4" onClick={() => setViewMode('groups')}>Back to Groups</Button>
         </div>
       );
     }
 
-    const { totalCandidates } = groupAnalytics;
-    const { assessment: assessmentData, aiInterview: aiInterviewData, liveInterview: liveInterviewData } = groupAnalytics.phases;
-    const hasAssessmentMetrics = !!assessmentData && [
-      assessmentData.completed,
-      assessmentData.avgScore,
-      assessmentData.passRate,
-      assessmentData.cheatingDetected
-    ].some(value => toNumber(value) > 0);
-    const hasAiInterviewMetrics = !!aiInterviewData && [
-      aiInterviewData.completed,
-      aiInterviewData.avgScore,
-      aiInterviewData.avgConfidence,
-      aiInterviewData.passRate,
-      aiInterviewData.sentimentPositive,
-      aiInterviewData.sentimentNeutral,
-      aiInterviewData.sentimentNegative
-    ].some(value => toNumber(value) > 0);
-    const hasLiveInterviewMetrics = !!liveInterviewData && [
-      liveInterviewData.completed,
-      liveInterviewData.scheduled,
-      liveInterviewData.avgRating,
-      liveInterviewData.recommended,
-      liveInterviewData.rejected,
-      liveInterviewData.pending
-    ].some(value => toNumber(value) > 0);
-    const enabledInsightPhases = [hasAssessmentMetrics, hasAiInterviewMetrics, hasLiveInterviewMetrics].filter(Boolean).length;
-
     return (
-      <div className="px-12 py-8">
-        {/* Header with Back Button */}
-        {/* Header with Back Button */}
-        <div className="mb-8 flex items-start justify-between">
-          <div>
-            <button
-              onClick={() => setViewMode('groups')}
-              className="flex items-center gap-2 text-gray-600 hover:text-gray-900 transition-colors mb-4"
-            >
-              <ArrowLeft size={20} />
-              <span className="font-['Arimo',sans-serif] text-[14px]">Back to Groups</span>
-            </button>
-            <div>
-              <h1 className="text-gray-900 text-3xl mb-2">Group Insights</h1>
-              <p className="text-gray-500">
-                {(selectedGroup.name || selectedGroup.groupName)} • {selectedGroup.positionTitle}
-              </p>
-            </div>
-          </div>
-          <Logo size="md" className="mt-1 mr-6" />
-        </div>
-
-        {/* Overview Stats Grid */}
-        <div className="grid grid-cols-5 gap-6 mb-8">
-          {/* NEW: Initial Match vs Evaluated Card */}
-          <div className="bg-gradient-to-br from-indigo-50 to-purple-50 rounded-3xl p-6 shadow-sm border-2 border-indigo-200">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-indigo-700 text-sm font-medium">Match Accuracy</span>
-              <Target className="w-5 h-5 text-indigo-600" />
-            </div>
-            <div className="text-5xl text-indigo-900 mb-1">
-              {(() => {
-                // Calculate initial match vs evaluated performance from API data
-                const avgInitialMatch = groupAnalytics?.initialMatchScore || 0;
-                const avgEvaluated = assessmentData && aiInterviewData
-                  ? (assessmentData.avgScore + aiInterviewData.avgScore) / 2
-                  : assessmentData ? assessmentData.avgScore : aiInterviewData ? aiInterviewData.avgScore : avgInitialMatch;
-
-                if (avgInitialMatch === 0 && avgEvaluated === 0) return '0%';
-
-                const accuracy = 100 - Math.abs(avgInitialMatch - avgEvaluated);
-                return Math.round(accuracy) + '%';
-              })()}
-            </div>
-            <div className="text-xs text-indigo-600 mb-2">
-              Initial: {groupAnalytics?.initialMatchScore || 0}% → Actual: {assessmentData && aiInterviewData
-                ? Math.round((assessmentData.avgScore + aiInterviewData.avgScore) / 2)
-                : assessmentData ? Math.round(assessmentData.avgScore) : aiInterviewData ? Math.round(aiInterviewData.avgScore) : 0}%
-            </div>
-            <div className="flex items-center gap-1 text-xs text-emerald-700 font-medium">
-              {(() => {
-                const avgInitialMatch = groupAnalytics?.initialMatchScore || 0;
-                const avgEvaluated = assessmentData && aiInterviewData
-                  ? (assessmentData.avgScore + aiInterviewData.avgScore) / 2
-                  : assessmentData ? assessmentData.avgScore : 0;
-                return avgEvaluated >= avgInitialMatch ? <TrendingUp size={12} /> : <TrendingDown size={12} />;
-              })()}
-              <span>{(() => {
-                const avgInitialMatch = groupAnalytics?.initialMatchScore || 0;
-                const avgEvaluated = assessmentData && aiInterviewData
-                  ? (assessmentData.avgScore + aiInterviewData.avgScore) / 2
-                  : assessmentData ? assessmentData.avgScore : 0;
-                const delta = Math.abs(avgEvaluated - avgInitialMatch);
-                return avgEvaluated >= avgInitialMatch ? `+${delta.toFixed(1)} pts better` : `${delta.toFixed(1)} pts lower`;
-              })()}</span>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-3xl p-6 shadow-sm">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-gray-500 text-sm">Total Candidates</span>
-              <Users className="w-5 h-5 text-indigo-600" />
-            </div>
-            <div className="text-5xl text-gray-900 mb-1">{totalCandidates}</div>
-            <div className="text-xs text-gray-500">in this group</div>
-          </div>
-
-          <div className="bg-white rounded-3xl p-6 shadow-sm">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-gray-500 text-sm">Active Phases</span>
-              <Activity className="w-5 h-5 text-purple-600" />
-            </div>
-            <div className="text-5xl text-gray-900 mb-1">
-              {enabledInsightPhases}
-            </div>
-            <div className="text-xs text-gray-500">with available data</div>
-          </div>
-
-          <div className="bg-white rounded-3xl p-6 shadow-sm">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-gray-500 text-sm">Overall Progress</span>
-              <BarChart3 className="w-5 h-5 text-emerald-600" />
-            </div>
-            <div className="text-5xl text-gray-900 mb-1">
-              {enabledInsightPhases > 0
-                ? `${Math.floor((
-                  (hasAssessmentMetrics ? toPercentage(assessmentData.completed, totalCandidates) / 100 : 0) +
-                  (hasAiInterviewMetrics ? toPercentage(aiInterviewData.completed, totalCandidates) / 100 : 0) +
-                  (hasLiveInterviewMetrics ? toPercentage(liveInterviewData.completed, Math.max(totalCandidates, liveInterviewData.scheduled || 0)) / 100 : 0)
-                ) / enabledInsightPhases * 100)}%`
-                : '--'}
-            </div>
-            <div className="text-xs text-emerald-600">data-backed progress</div>
-          </div>
-
-          <div className="bg-white rounded-3xl p-6 shadow-sm">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-gray-500 text-sm">Integrity Score</span>
-              <Award className="w-5 h-5 text-amber-600" />
-            </div>
-            <div className="text-5xl text-gray-900 mb-1">
-              {hasAssessmentMetrics ? `${Math.floor(100 - toPercentage(assessmentData.cheatingDetected, totalCandidates))}%` : 'N/A'}
-            </div>
-            <div className="text-xs text-gray-500">
-              {hasAssessmentMetrics ? `${assessmentData.cheatingDetected} flagged` : 'No assessment data yet'}
-            </div>
-          </div>
-        </div>
-
-        {/* Filtration Flow Progress */}
-        <div className="bg-white rounded-3xl p-8 shadow-sm mb-8">
-          <div className="mb-6">
-            <h3 className="text-gray-900 mb-2">Filtration Flow Progress</h3>
-            <p className="text-gray-500 text-sm">Candidate progression through configured phases</p>
-          </div>
-
-          <div className="space-y-6">
-            {hasAssessmentMetrics && assessmentData && (
-              <div>
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-4">
-                    <span className="font-['Arimo',sans-serif] text-[15px] text-[#374151] min-w-[140px]">
-                      Assessment Phase
-                    </span>
-                    <span className="font-['Arimo',sans-serif] text-[15px] text-[#6b7280]">
-                      {assessmentData.completed}/{totalCandidates} completed
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <span className="font-['Arimo',sans-serif] text-[14px] text-[#6b7280]">
-                      {Math.floor(toPercentage(assessmentData.completed, totalCandidates))}%
-                    </span>
-                    <span className="font-['Arimo',sans-serif] text-[13px] text-emerald-600">
-                      {assessmentData.passRate}% pass rate
-                    </span>
-                  </div>
-                </div>
-                <div className="h-14 bg-[#f3f4f6] rounded-xl overflow-hidden">
-                  <div
-                    className="h-full rounded-xl transition-all duration-500 flex items-center justify-between px-5"
-                    style={{
-                      width: `${toPercentage(assessmentData.completed, totalCandidates)}%`,
-                      backgroundColor: '#6366f1'
-                    }}
-                  >
-                    <span className="font-['Arimo',sans-serif] text-[14px] text-white font-medium">
-                      Technical Assessment
-                    </span>
-                    <span className="font-['Arimo',sans-serif] text-[16px] text-white font-semibold">
-                      {assessmentData.completed}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {hasAiInterviewMetrics && aiInterviewData && (
-              <div>
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-4">
-                    <span className="font-['Arimo',sans-serif] text-[15px] text-[#374151] min-w-[140px]">
-                      AI Interview Phase
-                    </span>
-                    <span className="font-['Arimo',sans-serif] text-[15px] text-[#6b7280]">
-                      {aiInterviewData.completed}/{totalCandidates} completed
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <span className="font-['Arimo',sans-serif] text-[14px] text-[#6b7280]">
-                      {Math.floor(toPercentage(aiInterviewData.completed, totalCandidates))}%
-                    </span>
-                    <span className="font-['Arimo',sans-serif] text-[13px] text-purple-600">
-                      {aiInterviewData.passRate}% pass rate
-                    </span>
-                  </div>
-                </div>
-                <div className="h-14 bg-[#f3f4f6] rounded-xl overflow-hidden">
-                  <div
-                    className="h-full rounded-xl transition-all duration-500 flex items-center justify-between px-5"
-                    style={{
-                      width: `${toPercentage(aiInterviewData.completed, totalCandidates)}%`,
-                      backgroundColor: '#8b5cf6'
-                    }}
-                  >
-                    <span className="font-['Arimo',sans-serif] text-[14px] text-white font-medium">
-                      AI Video Interview
-                    </span>
-                    <span className="font-['Arimo',sans-serif] text-[16px] text-white font-semibold">
-                      {aiInterviewData.completed}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {hasLiveInterviewMetrics && liveInterviewData && (
-              <div>
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-4">
-                    <span className="font-['Arimo',sans-serif] text-[15px] text-[#374151] min-w-[140px]">
-                      Live Interview Phase
-                    </span>
-                    <span className="font-['Arimo',sans-serif] text-[15px] text-[#6b7280]">
-                      {liveInterviewData.completed}/{liveInterviewData.scheduled} completed
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <span className="font-['Arimo',sans-serif] text-[14px] text-[#6b7280]">
-                      {Math.floor(toPercentage(liveInterviewData.completed, liveInterviewData.scheduled))}%
-                    </span>
-                    <span className="font-['Arimo',sans-serif] text-[13px] text-emerald-600">
-                      {Math.floor(toPercentage(liveInterviewData.recommended, liveInterviewData.completed))}% recommended
-                    </span>
-                  </div>
-                </div>
-                <div className="h-14 bg-[#f3f4f6] rounded-xl overflow-hidden">
-                  <div
-                    className="h-full rounded-xl transition-all duration-500 flex items-center justify-between px-5"
-                    style={{
-                      width: `${toPercentage(liveInterviewData.completed, liveInterviewData.scheduled)}%`,
-                      backgroundColor: '#10b981'
-                    }}
-                  >
-                    <span className="font-['Arimo',sans-serif] text-[14px] text-white font-medium">
-                      Live Interview
-                    </span>
-                    <span className="font-['Arimo',sans-serif] text-[16px] text-white font-semibold">
-                      {liveInterviewData.completed}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Phase-Specific Analytics Grid */}
-        <div className="flex flex-wrap justify-center gap-8 mb-8">
-          {/* Assessment Phase Analytics */}
-          {hasAssessmentMetrics && assessmentData && (
-            <div className="w-full xl:w-[calc(50%-1rem)] max-w-[860px] bg-white rounded-3xl p-8 shadow-sm">
-              <div className="mb-6">
-                <h3 className="text-gray-900 mb-2">Assessment Phase Analytics</h3>
-                <p className="text-gray-500 text-sm">Technical assessment scores and integrity metrics</p>
-              </div>
-
-              {/* Score Stats */}
-              <div className="grid grid-cols-2 gap-4 mb-6">
-                <div className="bg-[#f9fafb] rounded-2xl p-5">
-                  <div className="text-sm text-gray-500 mb-2">Average Score</div>
-                  <div className="text-4xl text-gray-900">{assessmentData.avgScore}%</div>
-                </div>
-                <div className="bg-[#f9fafb] rounded-2xl p-5">
-                  <div className="text-sm text-gray-500 mb-2">Pass Rate</div>
-                  <div className="text-4xl text-emerald-600">{assessmentData.passRate}%</div>
-                </div>
-              </div>
-
-              {/* Score Distribution */}
-              <div className="space-y-5">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-sm text-gray-700">Passed (≥70%)</span>
-                    <span className="text-sm text-gray-900 font-medium">
-                      {Math.floor(assessmentData.completed * (assessmentData.passRate / 100))} candidates
-                    </span>
-                  </div>
-                  <div className="h-10 bg-[#f3f4f6] rounded-xl overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-500 rounded-xl flex items-center justify-end pr-4"
-                      style={{ width: `${assessmentData.passRate}%` }}
-                    >
-                      <span className="text-sm text-white font-medium">{assessmentData.passRate}%</span>
-                    </div>
-                  </div>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-sm text-gray-700">Failed (&lt;70%)</span>
-                    <span className="text-sm text-gray-900 font-medium">
-                      {Math.floor(assessmentData.completed * ((100 - assessmentData.passRate) / 100))} candidates
-                    </span>
-                  </div>
-                  <div className="h-10 bg-[#f3f4f6] rounded-xl overflow-hidden">
-                    <div
-                      className="h-full bg-gray-400 rounded-xl flex items-center justify-end pr-4"
-                      style={{ width: `${100 - assessmentData.passRate}%` }}
-                    >
-                      <span className="text-sm text-white font-medium">{100 - assessmentData.passRate}%</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Cheating Detection Summary */}
-              <div className="mt-6 p-5 bg-amber-50 rounded-2xl border border-amber-200">
-                <div className="flex items-start gap-3">
-                  <AlertOctagon className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
-                  <div className="flex-1">
-                    <div className="text-sm text-gray-900 font-medium mb-2">Integrity Monitoring</div>
-                    <div className="text-sm text-gray-600">
-                      {assessmentData.cheatingDetected} candidates flagged for potential irregularities (
-                      {Math.floor((assessmentData.cheatingDetected / totalCandidates) * 100)}% of total)
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* AI Interview Phase Analytics */}
-          {selectedGroup.hasAIInterview && aiInterviewData && (
-            <div className="w-full xl:w-[calc(50%-1rem)] max-w-[860px] bg-white rounded-3xl p-8 shadow-sm">
-              <div className="mb-6">
-                <h3 className="text-gray-900 mb-2">AI Interview Phase Analytics</h3>
-                <p className="text-gray-500 text-sm">AI assessment scores and sentiment analysis</p>
-              </div>
-
-              {/* Score Stats */}
-              <div className="grid grid-cols-2 gap-4 mb-6">
-                <div className="bg-[#f9fafb] rounded-2xl p-5">
-                  <div className="text-sm text-gray-500 mb-2">Average Score</div>
-                  <div className="text-4xl text-gray-900">{aiInterviewData.avgScore}%</div>
-                </div>
-                <div className="bg-[#f9fafb] rounded-2xl p-5">
-                  <div className="text-sm text-gray-500 mb-2">Confidence</div>
-                  <div className="text-4xl text-purple-600">{aiInterviewData.avgConfidence}%</div>
-                </div>
-              </div>
-
-              {/* Sentiment Analysis */}
-              <div className="mb-6">
-                <div className="text-sm text-gray-700 font-medium mb-3">Sentiment Analysis</div>
-                <div className="space-y-3">
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <div className="flex items-center gap-2">
-                        <div className="w-3 h-3 rounded-full bg-emerald-500"></div>
-                        <span className="text-sm text-gray-700">Positive</span>
-                      </div>
-                      <span className="text-sm text-gray-900 font-medium">{aiInterviewData.sentimentPositive}%</span>
-                    </div>
-                    <div className="h-8 bg-[#f3f4f6] rounded-lg overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-500 rounded-lg"
-                        style={{ width: `${aiInterviewData.sentimentPositive}%` }}
-                      ></div>
-                    </div>
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <div className="flex items-center gap-2">
-                        <div className="w-3 h-3 rounded-full bg-gray-400"></div>
-                        <span className="text-sm text-gray-700">Neutral</span>
-                      </div>
-                      <span className="text-sm text-gray-900 font-medium">{aiInterviewData.sentimentNeutral}%</span>
-                    </div>
-                    <div className="h-8 bg-[#f3f4f6] rounded-lg overflow-hidden">
-                      <div
-                        className="h-full bg-gray-400 rounded-lg"
-                        style={{ width: `${aiInterviewData.sentimentNeutral}%` }}
-                      ></div>
-                    </div>
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <div className="flex items-center gap-2">
-                        <div className="w-3 h-3 rounded-full bg-red-500"></div>
-                        <span className="text-sm text-gray-700">Negative</span>
-                      </div>
-                      <span className="text-sm text-gray-900 font-medium">{aiInterviewData.sentimentNegative}%</span>
-                    </div>
-                    <div className="h-8 bg-[#f3f4f6] rounded-lg overflow-hidden">
-                      <div
-                        className="h-full bg-red-500 rounded-lg"
-                        style={{ width: `${aiInterviewData.sentimentNegative}%` }}
-                      ></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Pass Rate */}
-              <div className="p-5 bg-purple-50 rounded-2xl border border-purple-200">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-sm text-gray-500 mb-1">Overall Pass Rate</div>
-                    <div className="text-3xl text-purple-600 font-semibold">{aiInterviewData.passRate}%</div>
-                  </div>
-                  <CheckCircle className="w-10 h-10 text-purple-600" />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Live Interview Phase Analytics */}
-          {hasLiveInterviewMetrics && liveInterviewData && (
-            <div className="w-full xl:w-[calc(50%-1rem)] max-w-[860px] bg-white rounded-3xl p-8 shadow-sm">
-              <div className="mb-6">
-                <h3 className="text-gray-900 mb-2">Live Interview Phase Analytics</h3>
-                <p className="text-gray-500 text-sm">Interviewer ratings and recommendations</p>
-              </div>
-
-              {/* Interview Stats */}
-              <div className="grid grid-cols-2 gap-4 mb-6">
-                <div className="bg-[#f9fafb] rounded-2xl p-5">
-                  <div className="text-sm text-gray-500 mb-2">Completed</div>
-                  <div className="text-4xl text-gray-900">{liveInterviewData.completed}/{liveInterviewData.scheduled}</div>
-                </div>
-                <div className="bg-[#f9fafb] rounded-2xl p-5">
-                  <div className="text-sm text-gray-500 mb-2">Avg. Rating</div>
-                  <div className="text-4xl text-emerald-600">{liveInterviewData.avgRating}/5</div>
-                </div>
-              </div>
-
-              {/* Outcomes Distribution */}
-              <div className="space-y-5">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="flex items-center gap-2">
-                      <CheckCircle className="w-4 h-4 text-emerald-600" />
-                      <span className="text-sm text-gray-700">Recommended</span>
-                    </div>
-                    <span className="text-sm text-gray-900 font-medium">
-                      {liveInterviewData.recommended} candidates ({Math.floor(toPercentage(liveInterviewData.recommended, liveInterviewData.completed))}%)
-                    </span>
-                  </div>
-                  <div className="h-10 bg-[#f3f4f6] rounded-xl overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-500 rounded-xl flex items-center justify-end pr-4"
-                      style={{ width: `${toPercentage(liveInterviewData.recommended, liveInterviewData.completed)}%` }}
-                    >
-                      <span className="text-sm text-white font-medium">
-                        {Math.floor(toPercentage(liveInterviewData.recommended, liveInterviewData.completed))}%
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="flex items-center gap-2">
-                      <XCircle className="w-4 h-4 text-red-600" />
-                      <span className="text-sm text-gray-700">Rejected</span>
-                    </div>
-                    <span className="text-sm text-gray-900 font-medium">
-                      {liveInterviewData.rejected} candidates ({Math.floor(toPercentage(liveInterviewData.rejected, liveInterviewData.completed))}%)
-                    </span>
-                  </div>
-                  <div className="h-10 bg-[#f3f4f6] rounded-xl overflow-hidden">
-                    <div
-                      className="h-full bg-red-500 rounded-xl flex items-center justify-end pr-4"
-                      style={{ width: `${toPercentage(liveInterviewData.rejected, liveInterviewData.completed)}%` }}
-                    >
-                      <span className="text-sm text-white font-medium">
-                        {Math.floor(toPercentage(liveInterviewData.rejected, liveInterviewData.completed))}%
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="flex items-center gap-2">
-                      <Clock className="w-4 h-4 text-gray-600" />
-                      <span className="text-sm text-gray-700">Pending Review</span>
-                    </div>
-                    <span className="text-sm text-gray-900 font-medium">
-                      {liveInterviewData.pending} candidates ({Math.floor(toPercentage(liveInterviewData.pending, liveInterviewData.completed))}%)
-                    </span>
-                  </div>
-                  <div className="h-10 bg-[#f3f4f6] rounded-xl overflow-hidden">
-                    <div
-                      className="h-full bg-gray-400 rounded-xl flex items-center justify-end pr-4"
-                      style={{ width: `${toPercentage(liveInterviewData.pending, liveInterviewData.completed)}%` }}
-                    >
-                      <span className="text-sm text-white font-medium">
-                        {Math.floor(toPercentage(liveInterviewData.pending, liveInterviewData.completed))}%
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Cheating Detection Detailed Analytics (if assessment phase exists) */}
-        {hasAssessmentMetrics && assessmentData && (
-          <div className="bg-white rounded-3xl p-8 shadow-sm mb-8">
-            <div className="mb-6">
-              <h3 className="text-gray-900 mb-2">Integrity & Cheating Detection</h3>
-              <p className="text-gray-500 text-sm">Detailed analysis of potential integrity violations</p>
-            </div>
-
-            {toNumber(assessmentData.cheatingDetected) === 0 ? (
-              <div className="p-6 bg-emerald-50 rounded-2xl border border-emerald-200 mb-6">
-                <div className="text-sm text-emerald-900 font-medium mb-1">No integrity flags detected</div>
-                <div className="text-sm text-emerald-700">No candidates have been flagged so far in this group.</div>
-              </div>
-            ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-              {/* High Risk */}
-              <div className="bg-red-50 rounded-2xl p-6 border border-red-200">
-                <div className="flex items-center gap-3 mb-4">
-                  <div className="w-4 h-4 rounded-full bg-red-500"></div>
-                  <span className="text-sm text-gray-700 font-medium">High Risk</span>
-                </div>
-                <div className="text-5xl text-gray-900 mb-2">{assessmentData.highRisk}</div>
-                <div className="text-sm text-gray-600">
-                  {Math.floor(toPercentage(assessmentData.highRisk, totalCandidates))}% of total candidates
-                </div>
-                <div className="mt-4 text-xs text-gray-500">
-                  • Multiple tab switches<br />
-                  • Copy-paste detected<br />
-                  • Suspicious patterns
-                </div>
-              </div>
-
-              {/* Medium Risk */}
-              <div className="bg-amber-50 rounded-2xl p-6 border border-amber-200">
-                <div className="flex items-center gap-3 mb-4">
-                  <div className="w-4 h-4 rounded-full bg-amber-500"></div>
-                  <span className="text-sm text-gray-700 font-medium">Medium Risk</span>
-                </div>
-                <div className="text-5xl text-gray-900 mb-2">{assessmentData.mediumRisk}</div>
-                <div className="text-sm text-gray-600">
-                  {Math.floor(toPercentage(assessmentData.mediumRisk, totalCandidates))}% of total candidates
-                </div>
-                <div className="mt-4 text-xs text-gray-500">
-                  • Minor irregularities<br />
-                  • Unusual time patterns<br />
-                  • Needs review
-                </div>
-              </div>
-
-              {/* Low Risk */}
-              <div className="bg-yellow-50 rounded-2xl p-6 border border-yellow-200">
-                <div className="flex items-center gap-3 mb-4">
-                  <div className="w-4 h-4 rounded-full bg-yellow-500"></div>
-                  <span className="text-sm text-gray-700 font-medium">Low Risk</span>
-                </div>
-                <div className="text-5xl text-gray-900 mb-2">{assessmentData.lowRisk}</div>
-                <div className="text-sm text-gray-600">
-                  {Math.floor(toPercentage(assessmentData.lowRisk, totalCandidates))}% of total candidates
-                </div>
-                <div className="mt-4 text-xs text-gray-500">
-                  • Minor anomalies<br />
-                  • Low confidence flags<br />
-                  • Optional review
-                </div>
-              </div>
-            </div>
-            )}
-
-            {/* Summary Note */}
-            <div className="p-5 bg-[#f9fafb] rounded-2xl flex items-start gap-4">
-              <AlertTriangle className="w-6 h-6 text-amber-600 flex-shrink-0 mt-1" />
-              <div>
-                <p className="text-sm text-gray-900 font-medium mb-1">Integrity Assessment Summary</p>
-                <p className="text-sm text-gray-600">
-                  {assessmentData.cheatingDetected} candidates flagged for review ({Math.floor(toPercentage(assessmentData.cheatingDetected, totalCandidates))}% of total).
-                  {assessmentData.highRisk > 0
-                    ? ` ${assessmentData.highRisk} high-risk cases require immediate attention.`
-                    : ' All flags are low to medium severity. Recommend manual review before advancing candidates.'}
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Action Buttons */}
-        <div className="flex items-center justify-end gap-4">
-          <Button
-            variant="outline"
-            className="rounded-full px-8 py-6"
-            onClick={() => setViewMode('groups')}
-          >
-            Back to Groups
-          </Button>
-          <Button
-            className="rounded-full px-8 py-6 text-white"
-            style={{ backgroundColor: '#6366F1' }}
-            onClick={() => toast.success('Group insights exported successfully!')}
-          >
-            <Download className="w-4 h-4 mr-2" />
-            Export Report
-          </Button>
-        </div>
-      </div>
+      <GroupInsights
+        subtitle={`${selectedGroup.name || selectedGroup.groupName} • ${selectedGroup.positionTitle}`}
+        data={groupAnalytics}
+        onBack={() => setViewMode('groups')}
+      />
     );
   }
 
@@ -1067,7 +378,7 @@ ${stageRows}`;
           },
           {
             label: 'Avg. Time',
-            value: `${selectedProject.avgTimeToFill || 0}d`,
+            value: selectedProject.avgTimeToFill == null ? '--' : `${selectedProject.avgTimeToFill}d`,
             sublabel: 'to fill position',
             icon: <Clock className="w-5 h-5 text-amber-600" />
           }
@@ -1083,8 +394,7 @@ ${stageRows}`;
             label: 'Active Projects',
             value: (globalStats?.activeProjects ?? projects.length).toString(),
             sublabel: 'currently running',
-            icon: <Briefcase className="w-5 h-5 text-indigo-600" />,
-            trendMetric: 'activeProjects'
+            icon: <Briefcase className="w-5 h-5 text-indigo-600" />
           },
           {
             label: 'Pending Approvals',
@@ -1097,16 +407,13 @@ ${stageRows}`;
             label: 'Total Applicants',
             value: (globalStats?.totalApplicants ?? projects.reduce((sum, p) => sum + p.applicantsCount, 0)).toString(),
             sublabel: 'in pipeline',
-            icon: <Users className="w-5 h-5 text-emerald-600" />,
-            trendMetric: 'totalApplicants'
+            icon: <Users className="w-5 h-5 text-emerald-600" />
           },
           {
             label: 'Avg. Time to Fill',
-            value: `${Math.round(globalStats?.avgTimeToFill ?? 0)}d`,
-            sublabel: 'days',
-            icon: <Clock className="w-5 h-5 text-amber-600" />,
-            trendMetric: 'avgTimeToFill',
-            trendSuffix: 'd'
+            value: globalStats?.avgTimeToFill == null ? '--' : `${Math.round(globalStats.avgTimeToFill)}d`,
+            sublabel: globalStats?.avgTimeToFill == null ? 'no hires yet' : 'applied to hired, all hires',
+            icon: <Clock className="w-5 h-5 text-amber-600" />
           }
         ]
       };
@@ -1151,7 +458,9 @@ ${stageRows}`;
         <Logo size="md" className="mt-1 mr-6" />
       </div>
 
-      {isLoading ? (
+      {statsError ? (
+        <ErrorState error={statsError} onRetry={() => refetchStats()} />
+      ) : isLoading ? (
         <div className="flex items-center justify-center min-h-[400px]">
           <LoadingSpinner message="Loading dashboard data..." />
         </div>
@@ -1175,17 +484,6 @@ ${stageRows}`;
                 <div className="text-gray-500 text-sm mb-1">{stat.label}</div>
                 <div className="text-4xl text-gray-900 mb-1">{stat.value}</div>
                 <div className="text-gray-400 text-xs">{stat.sublabel}</div>
-                {viewMode === 'dashboard' && stat.trendMetric && (() => {
-                  const trend = getTrendDelta(stat.trendMetric);
-                  const wow = formatDelta(trend.wow, stat.trendSuffix || '');
-                  const mom = formatDelta(trend.mom, stat.trendSuffix || '');
-                  if (!wow && !mom) return null;
-                  return (
-                    <div className="text-[11px] text-gray-500 mt-1">
-                      {wow ? <span>WoW {wow}</span> : <span>WoW -</span>} • {mom ? <span>MoM {mom}</span> : <span>MoM -</span>}
-                    </div>
-                  );
-                })()}
               </div>
             </div>
           </div>
@@ -1200,6 +498,7 @@ ${stageRows}`;
             <p className="text-gray-500 text-sm">Candidate progression across all projects</p>
           </div>
 
+          {pipelineError && <p role="alert" className="text-sm text-red-700 mb-4">Could not load the pipeline: {pipelineError}</p>}
           <div className="space-y-6">
             {pipelineData.map((stage, index, arr) => (
               <div key={stage.stage}>

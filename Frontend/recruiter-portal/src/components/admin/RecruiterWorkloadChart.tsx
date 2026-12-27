@@ -3,6 +3,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsive
 import { Card } from '../ui/card';
 import { Loader2, Users } from 'lucide-react';
 import { useRecruiterWorkload } from '../../hooks/admin/useAdminDashboard';
+import { ErrorState } from '../recruiter/analytics/states';
 
 interface RecruiterWorkloadChartProps {
   onDataUpdate?: (data: any) => void;
@@ -11,7 +12,7 @@ interface RecruiterWorkloadChartProps {
 export function RecruiterWorkloadChart({ onDataUpdate }: RecruiterWorkloadChartProps) {
   const [viewMode, setViewMode] = useState<'combined' | 'separated'>('combined');
 
-  const { data: workloadData, isLoading } = useRecruiterWorkload();
+  const { data: workloadData, isLoading, error, refetch } = useRecruiterWorkload();
 
   const chartData: any[] = workloadData?.allRecruiters
     ? workloadData.allRecruiters
@@ -40,6 +41,10 @@ export function RecruiterWorkloadChart({ onDataUpdate }: RecruiterWorkloadChartP
         </div>
       </Card>
     );
+  }
+
+  if (error) {
+    return <ErrorState error={error} onRetry={() => refetch()} />;
   }
 
   if (!chartData || chartData.length === 0) {

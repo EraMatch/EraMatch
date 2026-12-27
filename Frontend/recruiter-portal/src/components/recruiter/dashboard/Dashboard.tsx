@@ -6,6 +6,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import { useState, useEffect } from 'react';
 import { Project } from '../../../services/api';
 import { toast } from 'sonner';
+import { ErrorState } from '../analytics/states';
 import { useDashboardAnalytics } from '../../../hooks/dashboard/useDashboardAnalytics';
 import { useProjects } from '../../../hooks/projects/useProjects';
 
@@ -20,7 +21,7 @@ interface DashboardProps {
 export function Dashboard({ onViewAllProjects, onViewProject, onViewSuspicious, onViewRequests, onViewHeldCandidates }: DashboardProps) {
   const [activeTab, setActiveTab] = useState<'overview' | 'analytics'>('overview');
 
-  const { data: analytics, isLoading: analyticsLoading, isError } = useDashboardAnalytics();
+  const { data: analytics, isLoading: analyticsLoading, isError, error, refetch } = useDashboardAnalytics();
   const { data: projectsData = [], isLoading: projectsLoading } = useProjects('active');
   const projects = [...(projectsData as Project[])].sort(
     (a, b) => new Date(b.openDate ?? 0).getTime() - new Date(a.openDate ?? 0).getTime()
@@ -74,7 +75,9 @@ export function Dashboard({ onViewAllProjects, onViewProject, onViewSuspicious, 
         </div>
 
         {/* Overview Tab */}
-        {activeTab === 'overview' && (isLoading || !analytics ? (
+        {activeTab === 'overview' && (isError ? (
+          <ErrorState error={error} onRetry={() => refetch()} />
+        ) : isLoading || !analytics ? (
           <div className="flex flex-col items-center justify-center py-20 w-full h-[400px]">
             <LoadingSpinner message="Loading overview data..." fullScreen={false} />
           </div>
@@ -100,7 +103,7 @@ export function Dashboard({ onViewAllProjects, onViewProject, onViewSuspicious, 
               />
               <StatCard
                 value={analytics.topStats?.suspiciousCount ?? 0}
-                title="Suspicious Assessments"
+                title="Suspicious Flags"
                 subtitle="awaiting review"
                 hasLink
                 ctaLabel="Check >>"
@@ -151,7 +154,9 @@ export function Dashboard({ onViewAllProjects, onViewProject, onViewSuspicious, 
         ))}
 
         {/* Analytics Tab */}
-        {activeTab === 'analytics' && (isLoading || !analytics ? (
+        {activeTab === 'analytics' && (isError ? (
+          <ErrorState error={error} onRetry={() => refetch()} />
+        ) : isLoading || !analytics ? (
           <div className="flex flex-col items-center justify-center py-20 w-full h-[400px]">
             <LoadingSpinner message="Loading analytics data..." fullScreen={false} />
           </div>
@@ -207,7 +212,7 @@ export function Dashboard({ onViewAllProjects, onViewProject, onViewSuspicious, 
               <div className="bg-white rounded-[12px] p-6 shadow-sm">
                 <div className="flex items-center justify-between mb-3">
                   <h4 className="font-['Arimo',sans-serif] text-[13px] text-[#6b7280]">
-                    Total Candidates
+                    Applications
                   </h4>
                   <Users size={20} className="text-[#f59e0b]" />
                 </div>
@@ -215,7 +220,7 @@ export function Dashboard({ onViewAllProjects, onViewProject, onViewSuspicious, 
                   {analytics.overview.totalCandidates}
                 </p>
                 <p className="font-['Arimo',sans-serif] text-[12px] text-[#6b7280] mt-1">
-                  In all groups
+                  All applications in your scope
                 </p>
               </div>
             </div>
@@ -271,7 +276,7 @@ export function Dashboard({ onViewAllProjects, onViewProject, onViewSuspicious, 
               {/* Candidates by Filtration Stage */}
               <div className="bg-white rounded-[12px] p-6 shadow-sm">
                 <h3 className="font-['Arimo',sans-serif] text-[18px] text-black mb-6">
-                  Candidates by Filtration Stage
+                  Groups by stage
                 </h3>
                 <div className="h-[280px]">
                   <ResponsiveContainer width="100%" height={280}>

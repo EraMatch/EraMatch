@@ -151,7 +151,7 @@ def position_view(data):
         item = metric(key, label, definition, {i: "" for i in ids})
         if previous is not None:
             item["note"] = (f"{round(100 * len(ids) / len(previous))}% of the step above"
-                            if len(previous) >= MIN_SAMPLE else _too_few(len(previous)))
+                            if len(previous) >= MIN_SAMPLE else f"share of the step above: {_too_few(len(previous))}")
         return item
 
     everyone = set(apps)
