@@ -576,8 +576,6 @@ class AdminService:
             self.session.add(new_perm)
             await self.session.commit()
             
-            print(f"DEBUG: Created user {request.email} with temp password: {temp_password}")
-            
             # Send welcome email with temporary password
             try:
                 await EmailService.send_welcome_email(

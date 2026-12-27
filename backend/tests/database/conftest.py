@@ -75,18 +75,21 @@ async def db(sessions):
 
 
 @pytest.fixture
-def outbox(monkeypatch):
+def outbox(monkeypatch, sessions):
     """No test sends a real email."""
+    from app.services import results
     from app.services.email import EmailService
 
     sent = []
 
     async def send_email_async(subject, to, body, *args, **kwargs):
         sent.append((to, subject))
+        return "sent"
 
     async def send_named(*args, **kwargs):
         sent.append((kwargs.get("email") or args[0], kwargs.get("subject", "rejection")))
 
+    monkeypatch.setattr(results, "async_session_factory", sessions)
     monkeypatch.setattr(EmailService, "send_email_async", staticmethod(send_email_async))
     monkeypatch.setattr(EmailService, "send_custom_offer_email", staticmethod(send_named))
     monkeypatch.setattr(EmailService, "send_rejection_email", staticmethod(send_named))

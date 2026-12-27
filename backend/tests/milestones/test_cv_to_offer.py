@@ -34,6 +34,7 @@ def passwords(monkeypatch):
 
     async def send(email, temp_password, **kwargs):
         sent[email] = temp_password
+        return "sent"
 
     monkeypatch.setattr(EmailService, "send_group_credentials_email", staticmethod(send))
     return sent
