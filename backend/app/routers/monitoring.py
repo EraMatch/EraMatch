@@ -10,6 +10,7 @@ from datetime import datetime
 from uuid import UUID
 
 from app.api.deps import DbSession, RecruiterUser
+from app.core.media import sign_media
 
 router = APIRouter(prefix="/interview/monitoring", tags=["monitoring"])
 
@@ -151,7 +152,7 @@ async def get_candidate_responses(candidate_id: UUID, session: DbSession, curren
             candidate_email=row[2] or "",
             question_number=row[3],
             question_text=row[4] or "",
-            video_url=row[5],
+            video_url=sign_media(row[5]),
             transcription=row[6],
             ai_score=float(row[7]) if row[7] else None,
             ai_feedback=row[8],

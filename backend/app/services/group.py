@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.media import sign_media
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.models import (
     AssessmentSection,
@@ -2513,7 +2514,7 @@ class GroupService:
         if app_row:
             app_obj, pos_obj = app_row
             position_title = pos_obj.job_title if pos_obj else None
-            resume_link = app_obj.resume_url
+            resume_link = sign_media(app_obj.resume_url)
 
         # Scores — aggregate from stage progress
         assess_score = 0

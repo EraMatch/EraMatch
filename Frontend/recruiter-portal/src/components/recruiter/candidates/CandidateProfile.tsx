@@ -160,7 +160,7 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
     }
   }, [initialTab]);
 
-  const { data: candidate, isLoading } = useCandidateDetail(candidateId);
+  const { data: candidate, isLoading, refetch: refetchCandidate } = useCandidateDetail(candidateId);
 
   const resolvedApplicationId = applicationId || (candidate as any)?.applicationId || (candidate as any)?.application_id;
 
@@ -653,11 +653,16 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
                   {/* Action buttons */}
                   <div className="flex items-center gap-2 flex-shrink-0">
                     <button
-                      onClick={() => {
-                        const resumeUrl = resolveBackendMediaUrl(candidate.resumeUrl);
-                        if (resumeUrl) {
-                          window.open(resumeUrl, '_blank');
+                      onClick={async () => {
+                        // the link expires, so ask for a fresh one. open the tab first to avoid popup blocking
+                        const tab = window.open('', '_blank');
+                        const { data } = await refetchCandidate();
+                        const resumeUrl = resolveBackendMediaUrl((data as any)?.resumeUrl);
+                        if (tab && resumeUrl) {
+                          tab.opener = null;
+                          tab.location.href = resumeUrl;
                         } else {
+                          tab?.close();
                           alert("No resume available for download.");
                         }
                       }}

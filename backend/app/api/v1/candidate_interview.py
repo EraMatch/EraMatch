@@ -17,6 +17,7 @@ from sqlalchemy import text, bindparam, String
 from sqlalchemy.dialects.postgresql import UUID as pgUUID, JSONB
 
 from app.api.deps import CurrentCandidate, DbSession
+from app.core.media import WORKER_LINK_TTL, sign_media
 from app.core.config import settings
 from app.core.integrity_metrics import integrity_metrics
 
@@ -794,7 +795,7 @@ async def submit_video_response(
     # URL for access (relative to backend base)
     video_url_db = f"/static/uploads/{filename}"
     # Absolute URL for worker
-    video_url_full = f"{settings.BACKEND_URL}/static/uploads/{filename}"
+    video_url_full = sign_media(f"{settings.BACKEND_URL}{video_url_db}", WORKER_LINK_TTL)
 
     # Determine question_order atomically — MAX+1 inside the INSERT avoids
     # the read-then-write race that COUNT(*) has under concurrent uploads.
@@ -926,7 +927,7 @@ async def get_processing_status(
             "question_id": row[1],
             "question_order": row[2],
             "question_text": row[3],
-            "video_url": row[4],
+            "video_url": sign_media(row[4]),
             "transcript": row[5],
             "score": float(row[6]) if row[6] is not None else None,
             "feedback": feedback_text,

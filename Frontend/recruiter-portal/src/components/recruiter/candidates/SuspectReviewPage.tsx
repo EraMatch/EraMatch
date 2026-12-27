@@ -73,7 +73,28 @@ export function SuspectReviewPage({
   const [groupName, setGroupName] = useState('Unknown Group');
   const [positionTitle, setPositionTitle] = useState('Unknown Position');
   const [currentModule, setCurrentModule] = useState('Assessment');
-  const { data: suspectData, isLoading: loading } = useSuspectReview(candidateId, applicationId);
+  const { data: suspectData, isLoading: loading, refetch } = useSuspectReview(candidateId, applicationId);
+  const retriedUrl = useRef<string | null>(null);
+  const resumeAt = useRef(0);
+
+  const resolveUrl = (url: string | null | undefined) => {
+    if (!url) return null;
+    return /^https?:\/\//i.test(url) ? url : `${API_URL.replace('/api/v1', '')}${url}`;
+  };
+
+  // an expired link fails to load: fetch new links once and carry on from the same second
+  const renewLinks = async (failed: HTMLVideoElement) => {
+    if (retriedUrl.current === failed.src) return;
+    resumeAt.current = failed.currentTime;
+    const { data } = await refetch();
+    const fresh = data as SuspectReviewPayload | undefined;
+    if (!fresh) return;
+    const screen = resolveUrl(fresh.screen_recording_compressed_url || fresh.recording_url);
+    const webcam = resolveUrl(fresh.webcam_recording_compressed_url || fresh.webcam_recording_url);
+    retriedUrl.current = failed === videoRef.current ? screen : webcam;
+    setRecordingUrl(screen);
+    setWebcamRecordingUrl(webcam);
+  };
 
   // Re-derive local state every time the query response changes (covers stale-cache → fresh update).
   useEffect(() => {
@@ -83,15 +104,12 @@ export function SuspectReviewPage({
     setGroupName(data.group_name || 'Unknown Group');
     setPositionTitle(data.position_title || 'Unknown Position');
     setCurrentModule(data.current_module || 'Assessment');
-    const backendBase = API_URL.replace('/api/v1', '');
+    // keep the playing link when only its signature changed
+    const keep = (next: string | null) => (prev: string | null) =>
+      prev && next && prev.split('?')[0] === next.split('?')[0] ? prev : next;
 
-    const resolveUrl = (url: string | null | undefined) => {
-      if (!url) return null;
-      return /^https?:\/\//i.test(url) ? url : `${backendBase}${url}`;
-    };
-
-    setRecordingUrl(resolveUrl(data.screen_recording_compressed_url || data.recording_url));
-    setWebcamRecordingUrl(resolveUrl(data.webcam_recording_compressed_url || data.webcam_recording_url));
+    setRecordingUrl(keep(resolveUrl(data.screen_recording_compressed_url || data.recording_url)));
+    setWebcamRecordingUrl(keep(resolveUrl(data.webcam_recording_compressed_url || data.webcam_recording_url)));
     setFlags(data.flags || []);
     setSuspectTimestamps((data.suspicious_timestamps || []).map((v) => Math.max(0, Math.floor(v))));
     setDuration(Math.max(0, data.duration || 0));
@@ -342,7 +360,9 @@ export function SuspectReviewPage({
                   ref={videoRef}
                   src={recordingUrl || undefined}
                   className={`w-full h-full object-contain ${activeVideoTab === 'screen' && recordingUrl ? '' : 'hidden'}`}
-                  onLoadedMetadata={() => {
+                  onError={(e) => renewLinks(e.currentTarget)}
+                  onLoadedMetadata={(e) => {
+                    if (resumeAt.current) e.currentTarget.currentTime = resumeAt.current;
                     if (videoRef.current?.duration) {
                       setDuration((prev) => Math.max(prev, Math.ceil(videoRef.current!.duration)));
                     }
@@ -361,7 +381,9 @@ export function SuspectReviewPage({
                   ref={webcamVideoRef}
                   src={webcamRecordingUrl || undefined}
                   className={`w-full h-full object-contain ${activeVideoTab === 'webcam' && webcamRecordingUrl ? '' : 'hidden'}`}
-                  onLoadedMetadata={() => {
+                  onError={(e) => renewLinks(e.currentTarget)}
+                  onLoadedMetadata={(e) => {
+                    if (resumeAt.current) e.currentTarget.currentTime = resumeAt.current;
                     if (webcamVideoRef.current?.duration) {
                       setDuration((prev) => Math.max(prev, Math.ceil(webcamVideoRef.current!.duration)));
                     }
