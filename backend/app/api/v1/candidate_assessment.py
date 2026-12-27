@@ -39,6 +39,7 @@ from app.api.deps import CurrentCandidate, DbSession
 from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 from app.core.integrity_metrics import integrity_metrics
+from app.services.grading import assessment as essay_grading
 from app.db.session import async_session_factory
 from app.services import code_runner
 
@@ -2412,10 +2413,8 @@ async def auto_grade_answers(session_id: UUID, db_session):
     """
     Grade all ungraded essay and coding answers for a session.
 
-    - Essay: calls AI service /evaluate/grade-essay
+    - Essay: approved checklist grading (app/services/grading), returns the results
     - Coding: runs code against hidden test cases in the sandbox
-
-    Returns "grading_failed" or "needs_review" when an answer got no score, else None.
 
     Updates candidate_answers.points_earned and answer_data.ai_feedback in place.
 
@@ -2446,7 +2445,14 @@ async def auto_grade_answers(session_id: UUID, db_session):
 
     if not rows:
         logger.info(f"[auto_grade] No ungraded answers for session {session_id}")
-        return
+        return []
+
+    organization_id, check_sets = await essay_grading.load_checks(
+        db_session,
+        session_id,
+        [(r["question_snapshot"] or {}).get("question_text", "") for r in rows],
+    )
+    essay_results = []
 
     # Commit now so the DB connection is free while AI/sandbox calls run.
     await db_session.commit()
@@ -2455,7 +2461,6 @@ async def auto_grade_answers(session_id: UUID, db_session):
 
     # 2. Grade every answer in memory — no DB held during this phase.
     grades: list[tuple] = []  # (answer_id, points_earned, updated_data)
-    unresolved: set[str] = set()
 
     for row in rows:
         answer_id = row["answer_id"]
@@ -2496,99 +2501,17 @@ async def auto_grade_answers(session_id: UUID, db_session):
                 feedback_data = {"ai_feedback": "Could not determine correct answer for MCQ."}
             logger.info(f"[auto_grade] MCQ {answer_id}: correct={points_earned > 0}, pts={points_earned}/{points_max}")
 
-        # ── ESSAY GRADING (via AI service) ────────────────────────────
+        # ── ESSAY GRADING (approved checks) ────────────────────────────
         elif q_type == "essay":
-            essay_text = answer_data.get("text", answer_data.get("essay_text", ""))
-            if isinstance(answer_data, str):
-                essay_text = answer_data
-
-            # Skip grading if essay is too short (partial typing, not a real answer)
-            if not essay_text or len(essay_text.strip()) < 20:
-                points_earned = 0.0
-                feedback_data = {
-                    "ai_feedback": "Answer too short to grade. Please provide a more detailed response.",
-                    "ai_score": 0.0,
-                    "ai_strengths": [],
-                    "ai_improvements": ["Provide a more detailed and substantive answer."],
-                }
-                logger.info(f"[auto_grade] Essay {answer_id}: too short ({len(essay_text.strip())} chars), pts=0")
-            else:
-                reference = correct_answer.get("reference_answer", "")
-                rubric = q_config.get("rubric")
-                rubric_checks = q_config.get("rubric_yes_no_checks") or []
-                # Extract check strings for v2 endpoint
-                rubric_criteria = [
-                    c.get("check", "") for c in rubric_checks
-                    if isinstance(c, dict) and c.get("check")
-                ]
-
-                try:
-                    async with httpx.AsyncClient(timeout=45) as client:
-                        if rubric_criteria:
-                            # ── G-eval path: per-criterion scoring with evidence quotes ──
-                            resp = await client.post(
-                                f"{settings.AI_SERVICE_URL}/evaluate/grade-essay-v2",
-                                headers=ai_service_headers(),
-                                json={
-                                    "question_text": q_text,
-                                    "essay_response": essay_text,
-                                    "reference_answer": reference,
-                                    "rubric_criteria": rubric_criteria,
-                                    "max_points": points_max,
-                                },
-                            )
-                            if resp.status_code == 200:
-                                grade = resp.json()
-                                points_earned = float(grade["points_earned"])
-                                feedback_data = {
-                                    "ai_score": round(grade.get("percentage", 0) / 100, 3),
-                                    "ai_feedback": grade["feedback"],
-                                    "ai_strengths": grade.get("strengths", []),
-                                    "ai_improvements": grade.get("improvements", []),
-                                    "criteria_judgments": grade.get("judgments", []),
-                                    "partial_credit_awarded": grade.get("partial_credit_awarded", False),
-                                }
-                                logger.info(
-                                    f"[auto_grade] Essay {answer_id} (v2): "
-                                    f"score={grade.get('percentage')}%, "
-                                    f"pts={points_earned}/{points_max}, "
-                                    f"criteria={len(rubric_criteria)}"
-                                )
-                            else:
-                                logger.warning(f"[auto_grade] grade-essay-v2 returned {resp.status_code}: {resp.text[:200]}")
-                                points_earned = round(points_max * 0.5, 2)
-                                feedback_data = {"ai_feedback": "AI grading unavailable – partial credit assigned."}
-                        else:
-                            # ── Legacy path: plain rubric text ─────────────────────────
-                            resp = await client.post(
-                                f"{settings.AI_SERVICE_URL}/evaluate/grade-essay",
-                                headers=ai_service_headers(),
-                                json={
-                                    "question_text": q_text,
-                                    "essay_response": essay_text,
-                                    "reference_answer": reference,
-                                    "rubric": rubric,
-                                    "max_points": points_max,
-                                },
-                            )
-                            if resp.status_code == 200:
-                                grade = resp.json()
-                                points_earned = float(grade["points_earned"])
-                                feedback_data = {
-                                    "ai_score": grade["score"],
-                                    "ai_feedback": grade["feedback"],
-                                    "ai_strengths": grade.get("strengths", []),
-                                    "ai_improvements": grade.get("improvements", []),
-                                }
-                                logger.info(f"[auto_grade] Essay {answer_id} (v1): score={grade['score']}, pts={points_earned}/{points_max}")
-                            else:
-                                logger.warning(f"[auto_grade] grade-essay returned {resp.status_code}: {resp.text[:200]}")
-                                points_earned = round(points_max * 0.5, 2)
-                                feedback_data = {"ai_feedback": "AI grading unavailable – partial credit assigned."}
-                except Exception as e:
-                    logger.error(f"[auto_grade] AI service essay error: {e}")
-                    points_earned = round(points_max * 0.5, 2)
-                    feedback_data = {"ai_feedback": f"AI grading error – partial credit assigned. Error: {str(e)[:100]}"}
+            essay_text = (
+                answer_data if isinstance(answer_data, str)
+                else answer_data.get("text", answer_data.get("essay_text", ""))
+            )
+            points_earned, feedback_data, result = await essay_grading.grade_essay(
+                q_text, essay_text, check_sets.get(q_text), organization_id, points_max
+            )
+            essay_results.append(result)
+            logger.info(f"[auto_grade] Essay {answer_id}: {result.status}, pts={points_earned}/{points_max}")
 
         # ── CODING GRADING (sandboxed test execution) ─────────────────
         elif q_type == "coding":
@@ -2601,7 +2524,6 @@ async def auto_grade_answers(session_id: UUID, db_session):
                 q_config.get("function_name"),
             )
             if grade.status != "graded":
-                unresolved.add(grade.status)
                 feedback_data = {
                     "grading_status": grade.status,
                     "grading_error": grade.error,
@@ -2632,7 +2554,8 @@ async def auto_grade_answers(session_id: UUID, db_session):
                 )
 
         # ── Accumulate result (no DB write yet) ──────────────────────
-        if points_earned is not None or "grading_status" in feedback_data:
+        # an essay without a score still keeps why
+        if points_earned is not None or feedback_data:
             if isinstance(answer_data, dict):
                 updated_data = {**answer_data, **feedback_data}
             else:
@@ -2659,7 +2582,7 @@ async def auto_grade_answers(session_id: UUID, db_session):
         )
 
     logger.info(f"[auto_grade] Finished grading session {session_id} — {len(grades)} answer(s) written")
-    return next((s for s in ("grading_failed", "needs_review") if s in unresolved), None)
+    return essay_results
 
 
 async def finalize_expired_assessment_session(session, session_id: UUID) -> None:
@@ -2681,9 +2604,9 @@ async def finalize_expired_assessment_session(session, session_id: UUID) -> None
     if not oa or oa["status"] == "completed":
         return
 
-    unresolved = "grading_failed"
+    essay_results = []
     try:
-        unresolved = await auto_grade_answers(session_id, session)
+        essay_results = await auto_grade_answers(session_id, session)
     except Exception as exc:
         logger.error("Auto-grading during expiration finalize failed (non-fatal): %s", exc)
 
@@ -2714,7 +2637,7 @@ async def finalize_expired_assessment_session(session, session_id: UUID) -> None
 
     percentage = (total_earned / total_max * 100) if total_max > 0 else 0
     passed = percentage >= passing_score
-    if unresolved:
+    if await essay_grading.pending_answers(session, session_id):
         percentage = passed = None
 
     started_at = oa["started_at"]
@@ -2780,7 +2703,7 @@ async def finalize_expired_assessment_session(session, session_id: UUID) -> None
         "assessment_auto_expired_finalized",
         session_id=str(session_id),
         application_id=str(oa["application_id"]),
-        percentage=None if percentage is None else round(percentage, 2),
+        percentage=percentage,
         passed=passed,
         time_spent_seconds=time_spent,
     )
@@ -2792,7 +2715,7 @@ async def _background_grade_session(session_id: UUID) -> None:
     """Background task: grade all answers then update the final score on the session."""
     async with async_session_factory() as db:
         try:
-            unresolved = await auto_grade_answers(session_id, db)
+            essay_results = await auto_grade_answers(session_id, db)
 
             score_result = await db.execute(
                 text("""
@@ -2826,6 +2749,13 @@ async def _background_grade_session(session_id: UUID) -> None:
             passed = percentage >= passing_score
             if unresolved:
                 percentage = passed = None
+
+            if await essay_grading.pending_answers(db, session_id):
+                # no partial score: a person finishes it first
+                status = await essay_grading.report(db, session_id, essay_results)
+                await db.commit()
+                logger.info(f"[auto_grade] Session {session_id}: {status}")
+                return
 
             await db.execute(
                 text("""
@@ -2861,6 +2791,7 @@ async def _background_grade_session(session_id: UUID) -> None:
                 },
             )
 
+            await essay_grading.report(db, session_id, essay_results, percentage)
             await db.commit()
             outcome = unresolved or f"{percentage:.1f}% ({'pass' if passed else 'fail'})"
             logger.info(f"[auto_grade] Finished grading session {session_id}: {outcome}")
@@ -2940,6 +2871,8 @@ async def submit_assessment(
 
     percentage = (total_earned / total_max * 100) if total_max > 0 else 0
     passed = percentage >= passing_score
+    # essays still to grade: store no score yet
+    pending = await essay_grading.pending_answers(session, UUID(request.session_id))
 
     # 4. Update ongoing_assessments
     await session.execute(
@@ -2957,7 +2890,7 @@ async def submit_assessment(
         ),
         {
             "time_spent": time_spent,
-            "total_score": percentage,
+            "total_score": None if pending else percentage,
             "total_earned": int(total_earned),
             "max_points": total_max,
             "session_id": UUID(request.session_id),
@@ -2987,9 +2920,9 @@ async def submit_assessment(
             bindparam("session_id", type_=pgUUID(as_uuid=True)),
         ),
         {
-            "score": percentage,
+            "score": None if pending else percentage,
             "max_score": total_max,
-            "passed": passed,
+            "passed": None if pending else passed,
             "application_id": oa["application_id"],
             "assessment_id": oa["assessment_id"],
             "session_id": UUID(request.session_id),
@@ -3010,5 +2943,5 @@ async def submit_assessment(
         max_score=total_max,
         percentage=round(percentage, 2),
         passed=passed,
-        message="Assessment submitted successfully!" if passed else "Assessment submitted. You did not meet the passing score.",
+        message="Assessment submitted successfully!" if passed or pending else "Assessment submitted. You did not meet the passing score.",
     )

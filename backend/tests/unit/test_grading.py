@@ -1,0 +1,83 @@
+"""checklist grading: the sum, the quotes, disagreement and failure."""
+import pytest
+
+from app.integrations import llm
+from app.services.grading import engine
+from app.services.grading.assessment import grade_essay
+
+ANSWER = "I add an index, then cache reads in Redis. بنعمل caching عشان السرعة. I measure first."
+CHECKS = engine.validate_checks(
+    [{"text": t, "weight": w} for t, w in [("index", 3), ("cache", 2), ("measure", 3), ("invalidation", 2)]]
+)
+QUOTES = {"1": "add an index", "2": "cache reads in Redis", "3": "I measure first"}
+
+
+def says(verdicts, quotes=QUOTES):
+    return [{"id": i, "verdict": v, "quote": quotes.get(i, "") if v == "met" else ""} for i, v in verdicts.items()]
+
+
+def graders(monkeypatch, a, b, models=("alpha", "beta")):
+    async def complete(task, messages, **kwargs):
+        index = 0 if task == "grading_a" else 1
+        return {"data": {"verdicts": (a, b)[index]}, "provider": "fake", "model": models[index]}
+
+    monkeypatch.setattr(llm, "complete", complete)
+
+
+AGREED = says({"1": "met", "2": "met", "3": "met", "4": "not_met"})
+
+
+@pytest.mark.asyncio
+async def test_worked_example_split_then_person_gives_80(monkeypatch):
+    graders(monkeypatch, AGREED, says({"1": "met", "2": "met", "3": "not_met", "4": "not_met"}))
+    result = await engine.grade("q", ANSWER, CHECKS)
+    assert (result.status, result.score, result.low, result.high) == ("needs_review", None, 50, 80)
+    decided = engine.apply_person(result, {"3": "met"})
+    assert (decided.status, decided.score) == ("graded", 80)
+
+
+@pytest.mark.asyncio
+async def test_agreement_gives_the_weighted_score(monkeypatch):
+    graders(monkeypatch, AGREED, AGREED)
+    result = await engine.grade("q", ANSWER, CHECKS)
+    assert (result.status, result.score) == ("graded", 80)
+
+
+@pytest.mark.asyncio
+async def test_a_quote_missing_from_the_answer_is_never_accepted(monkeypatch):
+    invented = says({"1": "met", "2": "met", "3": "met", "4": "met"}, {**QUOTES, "4": "I expire keys with a ttl"})
+    graders(monkeypatch, invented, invented)
+    result = await engine.grade("q", ANSWER, CHECKS)
+    assert result.status == "needs_review" and result.score is None
+    assert result.checks[3]["verdict"] == "unresolved"
+
+
+@pytest.mark.asyncio
+async def test_same_model_twice_is_not_agreement(monkeypatch):
+    graders(monkeypatch, AGREED, AGREED, models=("alpha", "alpha"))
+    result = await engine.grade("q", ANSWER, CHECKS)
+    assert result.status == "needs_review" and result.score is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [llm.AIUnavailable, llm.AIInvalidOutput])
+async def test_model_failure_is_not_a_score(monkeypatch, error):
+    async def complete(*args, **kwargs):
+        raise error("down")
+
+    monkeypatch.setattr(llm, "complete", complete)
+    points, fields, result = await grade_essay("q", ANSWER, (CHECKS, 1), None, 10)
+    assert (points, result.status, result.score) == (None, "grading_failed", None)
+    assert "ai_score" not in fields
+
+
+@pytest.mark.asyncio
+async def test_no_approved_checks_means_no_score():
+    points, fields, result = await grade_essay("q", ANSWER, None, None, 10)
+    assert (points, result.status) == (None, "needs_review")
+
+
+@pytest.mark.parametrize("count", [3, 9])
+def test_four_to_eight_checks(count):
+    with pytest.raises(ValueError):
+        engine.validate_checks([{"text": "x", "weight": 1}] * count)

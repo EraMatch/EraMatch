@@ -4,7 +4,7 @@ Video processing tasks for AI interview responses.
 Flow:
 1. Receive video URL and response details
 2. Call AI service for transcription (Whisper)
-3. Call AI service for evaluation (Ollama LLM)
+3. Grade the transcript against the approved checks
 4. Update database with results
 5. Log to debug file for developer monitoring
 """
@@ -17,6 +17,7 @@ from uuid import UUID
 from worker.celery_app import celery_app
 from app.core.ai_service import ai_service_headers
 from app.core.config import settings
+from app.services.grading import interview as interview_grading
 
 
 AI_SERVICE_URL = settings.AI_SERVICE_URL
@@ -63,6 +64,29 @@ def _set_processing_status(response_id: str, status: str) -> None:
 def _is_cancelled(response_id: str) -> bool:
     status = (_get_processing_status(response_id) or "").lower()
     return status == "cancelled"
+
+
+class TranscriptionFailed(Exception):
+    pass
+
+
+def _mark_failed(response_id: str, reason: str) -> None:
+    """keep the reason, no transcript and no score."""
+    conn = _get_db_conn()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE interview_responses SET processing_status = 'failed', ai_feedback = %s "
+            "WHERE response_id = %s AND processing_status <> 'cancelled' RETURNING session_id",
+            (json.dumps({"feedback": reason, "error": reason}), response_id),
+        )
+        row = cursor.fetchone()
+        conn.commit()
+        if row:
+            interview_grading.report_session(cursor, row[0])
+        cursor.close()
+    finally:
+        conn.close()
 
 
 def log_debug(step: str, data: dict):
@@ -133,16 +157,16 @@ def process_video_logic(
             transcribe_response = client.post(
                 f"{AI_SERVICE_URL}/transcribe/",
                 headers=ai_service_headers(),
-                json={"audio_url": video_url, "language": "en"},
+                json={"audio_url": video_url},
             )
-            
-            if transcribe_response.status_code == 200:
-                transcribe_result = transcribe_response.json()
-                transcript = transcribe_result.get("transcript", "")
-                confidence = transcribe_result.get("confidence", 0.0)
-            else:
-                transcript = f"[Transcription error: {transcribe_response.status_code}]"
-                confidence = 0.0
+
+        if transcribe_response.status_code != 200:
+            raise TranscriptionFailed(f"transcription failed ({transcribe_response.status_code})")
+        transcribe_result = transcribe_response.json()
+        transcript = (transcribe_result.get("transcript") or "").strip()
+        confidence = transcribe_result.get("confidence")
+        if not transcript:
+            raise TranscriptionFailed("no speech found in the recording")
         
         log_debug("transcription_completed", {
             "response_id": response_id,
@@ -154,44 +178,20 @@ def process_video_logic(
             log_debug("task_cancelled_after_transcription", {"response_id": response_id})
             return {"status": "cancelled", "response_id": response_id}
         
-        # Step 2: Evaluate with LLM
-        log_debug("evaluation_started", {
-            "response_id": response_id,
-            "has_reference": bool(reference_answer),
-            "has_rubric": bool(rubric),
-            "has_rubric_checks": bool(rubric_checks),
-        })
-
-        eval_payload: dict = {
-            "transcript": transcript,
-            "reference_answer": reference_answer,
-            "question": question_text,
-            "rubric": rubric,
-        }
-        if rubric_checks:
-            eval_payload["rubric_checks"] = rubric_checks
-
-        with httpx.Client(timeout=120.0) as client:
-            evaluate_response = client.post(
-                f"{AI_SERVICE_URL}/llm/evaluate",
-                headers=ai_service_headers(),
-                json=eval_payload,
+        # Step 2: grade against the approved checks
+        conn = _get_db_conn()
+        try:
+            grading = interview_grading.grade_transcript(
+                conn.cursor(), response_id, question_text, transcript
             )
-
-            if evaluate_response.status_code == 200:
-                eval_result = evaluate_response.json()
-                score = eval_result.get("score", 50.0)
-                feedback = eval_result.get("feedback", "Evaluation completed")
-                criteria_scores = eval_result.get("criteria_scores") or None
-            else:
-                score = 50.0
-                feedback = f"Evaluation error: {evaluate_response.status_code}"
-                criteria_scores = None
+        finally:
+            conn.close()
+        score = grading.score
 
         log_debug("evaluation_completed", {
             "response_id": response_id,
+            "status": grading.status,
             "score": score,
-            "has_criteria_scores": bool(criteria_scores),
         })
 
         # Step 2.5: Behavioral analysis (trial_c) — best-effort. A failure here
@@ -230,9 +230,8 @@ def process_video_logic(
         conn = _get_db_conn()
         cursor = conn.cursor()
         
-        ai_feedback_payload: dict = {"feedback": feedback}
-        if criteria_scores:
-            ai_feedback_payload["criteria_scores"] = criteria_scores
+        ai_feedback_payload = interview_grading.answer_feedback(grading)
+        feedback = ai_feedback_payload["feedback"]
 
         cursor.execute(
             """
@@ -274,7 +273,7 @@ def process_video_logic(
             """
             SELECT ir.session_id,
                    COUNT(*) FILTER (WHERE ir.processing_status NOT IN ('completed','failed')) AS pending,
-                   AVG(ir.ai_score) AS avg_score
+                   CASE WHEN COUNT(*) = COUNT(ir.ai_score) THEN AVG(ir.ai_score) END AS avg_score
             FROM interview_responses ir
             WHERE ir.session_id = (
                 SELECT session_id FROM interview_responses WHERE response_id = %s LIMIT 1
@@ -307,6 +306,8 @@ def process_video_logic(
                 (float(avg_score), session_id_val)
             )
             conn2.commit()
+        if agg:
+            interview_grading.report_session(cur2, agg[0])
         cur2.close()
         conn2.close()
 
@@ -328,13 +329,18 @@ def process_video_logic(
                 "feedback": feedback,
                 "max_score": 100.0,
                 "pass_threshold": 60.0,
-                "passed": score >= 60.0,
+                "passed": None if score is None else score >= 60.0,
             },
             "processed_at": datetime.utcnow().isoformat(),
         }
         
         log_debug("task_completed", result)
         return result
+
+    except TranscriptionFailed as exc:
+        _mark_failed(response_id, str(exc))
+        log_debug("task_error", {"response_id": response_id, "error": str(exc)})
+        return {"status": "failed", "response_id": response_id, "error": str(exc)}
 
     except Exception as exc:
         try:

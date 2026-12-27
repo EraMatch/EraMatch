@@ -1582,4 +1582,26 @@ class McpActivity(SQLModel, table=True):
     user_id: UUID = Field(index=True)
     token_id: UUID = Field(foreign_key="api_tokens.id")
     tool: str = Field(max_length=60)
+
+
+class GradingCheckSet(SQLModel, table=True):
+    """yes/no checks a recruiter approves before ai may grade a question."""
+
+    __tablename__ = "grading_check_sets"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "question_hash", "version", name="uq_grading_check_version"),
+    )
+
+    check_set_id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id", index=True)
+    question_hash: str = Field(max_length=64)
+    question_text: str = Field(sa_column=Column(Text, nullable=False))
+    version: int
+    status: str = Field(default="draft", max_length=20)  # draft | approved
+    checks: list = Field(sa_column=Column(JSONB, nullable=False))
+    model: str | None = Field(default=None, max_length=200)
+    prompt_version: str | None = Field(default=None, max_length=50)
+    created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    approved_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    approved_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=datetime.utcnow)
