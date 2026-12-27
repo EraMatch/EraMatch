@@ -83,6 +83,14 @@ jobs:
           MIGRATION_TEST_SERVER: postgresql://test:test@localhost:5432
         run: python -m pytest tests/migrations tests/access tests/database tests/integration/test_mcp_api.py --tb=short --no-header -q
 
+      - name: Test milestones end to end with a fake ai
+        working-directory: backend
+        timeout-minutes: 5
+        env:
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/postgres
+          MIGRATION_TEST_SERVER: postgresql://test:test@localhost:5432
+        run: python -m pytest tests/milestones --tb=short --no-header -q
+
       - name: Test analytics and question bank
         working-directory: backend
         env:
@@ -94,10 +102,10 @@ jobs:
           python -m pytest tests/analytics tests/integration/test_question_bank_flow.py --tb=short --no-header -q
 
   # ─────────────────────────────────────────────────────────
-  # AI service access rules — only the light dependencies, no ML models
+  # AI service tests — only the light dependencies, no ML models
   # ─────────────────────────────────────────────────────────
   ai-service-auth:
-    name: AI Service Auth
+    name: AI Service
     runs-on: ubuntu-latest
 
     steps:
@@ -115,9 +123,38 @@ jobs:
             httpx pytest python-multipart "numpy<2" ollama "celery[redis]" \
             "opencv-python-headless<4.12" aiofiles
 
-      - name: Run access tests
+      # left out: test_behavioral.py needs torch, test_interviewer_agent.py imports
+      # prompt helpers that the worker no longer has
+      - name: Run tests
         working-directory: ai-service
-        run: python -m pytest tests/test_service_auth.py tests/test_model_test.py --tb=short --no-header -q
+        run: >
+          python -m pytest tests --tb=short --no-header -q
+          --ignore=tests/test_behavioral.py --ignore=tests/test_interviewer_agent.py
+
+  # ─────────────────────────────────────────────────────────
+  # MCP server — runs on its own, no backend needed
+  # ─────────────────────────────────────────────────────────
+  mcp-server:
+    name: MCP Server
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        working-directory: mcp-server
+        run: |
+          python -m pip install --upgrade pip
+          pip install --quiet -r requirements-dev.txt
+
+      - name: Run tests
+        working-directory: mcp-server
+        run: python -m pytest --tb=short --no-header -q
 
   # ─────────────────────────────────────────────────────────
   # Frontend builds — verify both portals compile
