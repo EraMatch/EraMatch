@@ -157,6 +157,7 @@ def ai_service():
             "AI_SERVICE_KEY": key,
             "WEBHOOK_SECRET": uuid.uuid4().hex,
             "BACKEND_API_URL": "",
+            "CELERY_BROKER_URL": "redis://127.0.0.1:1/0",  # needed to start, never reached
             "NVIDIA_API_KEY": "fake",
             "NVIDIA_BASE_URL": f"{fake.url}/v1",
             "NVIDIA_GRADING_A_MODEL": "model-a",
