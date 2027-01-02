@@ -5,14 +5,17 @@ Endpoints for candidate login, dashboard, and assessments.
 These are used by the candidate-portal frontend.
 """
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from sqlmodel import select
 
 from app.api.deps import DbSession, CurrentCandidate
 from app.core.ai_service import PROCTORING_TOKEN_TTL_SECONDS, create_proctoring_token
 from app.services import CandidateAuthService
+from app.services.email import EmailService
 from app.schemas import (
     CandidateLoginRequest,
+    CandidateResetRequest,
+    ForgotPasswordRequest,
     CandidateAuthResponse,
     TokenResponse,
     RefreshRequest,
@@ -44,6 +47,23 @@ async def candidate_login(data: CandidateLoginRequest, session: DbSession, reque
     """
     service = CandidateAuthService(session)
     return await service.login(data.username, data.password, request.client.host)
+
+
+@router.post("/forgot-password")
+async def candidate_forgot_password(
+    data: ForgotPasswordRequest, session: DbSession, request: Request, background: BackgroundTasks
+):
+    """The answer is the same for every address and does not wait for the email."""
+    mail = await CandidateAuthService(session).reset_links(data.email, request.client.host)
+    if mail:
+        background.add_task(EmailService.send_candidate_reset_email, *mail)
+    return {"message": "If the email exists, a reset link has been sent."}
+
+
+@router.post("/reset-password")
+async def candidate_reset_password(data: CandidateResetRequest, session: DbSession):
+    await CandidateAuthService(session).reset_password(data.token, data.password)
+    return {"message": "Password has been successfully reset."}
 
 
 @router.post("/refresh", response_model=TokenResponse)

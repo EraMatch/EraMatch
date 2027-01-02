@@ -4,15 +4,26 @@ Candidate Authentication Service.
 Handles login, token validation, and profile access for candidates
 (separate from recruiter/org user authentication).
 """
+from datetime import timedelta
 from uuid import UUID
+
+from sqlalchemy import delete, func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.security import verify_password, create_access_token, create_refresh_token, decode_token
+from app.core.config import settings
+from app.core.security import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    hash_password,
+    password_mark,
+    verify_password,
+)
 from app.core.exceptions import UnauthorizedException, NotFoundException
-from app.models import CandidateProfile
+from app.models import CandidateProfile, LoginAttempt, Organization
 from app.schemas import TokenResponse
-from app.services.login_limits import login_guard
+from app.services.login_limits import count_attempt, login_guard
 
 
 class CandidateAuthService:    
@@ -54,6 +65,61 @@ class CandidateAuthService:
             refresh_token=refresh_token,
         )
     
+    async def reset_links(self, email: str, ip: str | None = None) -> tuple[str, str, list[tuple[str, str, str]]] | None:
+        """
+        The reset email for this address: who it goes to, their name, and (company, username, link)
+        for every account. Nothing when nobody has the address, the caller must not tell.
+        """
+        await count_attempt(self.session, "candidate_reset", email, ip)
+        rows = await self.session.execute(
+            select(CandidateProfile, Organization.organization_name)
+            .join(Organization, Organization.id == CandidateProfile.organization_id)
+            .where(
+                func.lower(CandidateProfile.email) == email.strip().lower(),
+                CandidateProfile.is_deleted == False,  # noqa: E712
+                CandidateProfile.password_hash.is_not(None),
+            )
+            .order_by(CandidateProfile.created_at)
+        )
+        found = rows.all()
+        if not found:
+            return None
+        accounts = []
+        for person, company in found:
+            token = create_access_token(
+                subject=str(person.id),
+                expires_delta=timedelta(minutes=15),
+                extra_data={
+                    "user_type": "candidate",
+                    "type": "password_reset",
+                    "pwf": password_mark(person.password_hash),
+                },
+            )
+            link = f"{settings.CANDIDATE_URL.rstrip('/')}/reset-password?token={token}"
+            accounts.append((company, person.username or person.email, link))
+        return found[0][0].email, found[0][0].full_name, accounts
+
+    async def reset_password(self, token: str, password: str) -> None:
+        refused = UnauthorizedException("This link is no longer valid. Ask for a new one.")
+        payload = decode_token(token) or {}
+        if payload.get("type") != "password_reset" or payload.get("user_type") != "candidate":
+            raise refused
+        rows = await self.session.execute(
+            select(CandidateProfile)
+            .where(CandidateProfile.id == UUID(payload["sub"]), CandidateProfile.is_deleted == False)  # noqa: E712
+            .with_for_update()
+        )
+        person = rows.scalar_one_or_none()
+        if person is None or payload.get("pwf") != password_mark(person.password_hash):
+            raise refused
+        person.password_hash = hash_password(password)
+        # people come here after wrong attempts, those must not lock them out of the new password
+        names = [n.lower() for n in (person.username, person.email) if n]
+        await self.session.execute(
+            delete(LoginAttempt).where(LoginAttempt.kind == "candidate", LoginAttempt.name.in_(names))
+        )
+        await self.session.commit()
+
     async def refresh_tokens(self, refresh_token: str) -> TokenResponse:
         """Refresh access token using refresh token."""
         payload = decode_token(refresh_token)

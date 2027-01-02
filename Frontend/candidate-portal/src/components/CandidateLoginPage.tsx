@@ -3,6 +3,7 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { ArrowLeft, Loader2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { Logo } from './ui/Logo';
 import { api } from '../services/api';
 
@@ -112,6 +113,10 @@ export function CandidateLoginPage({ onBack, onSignIn }: CandidateLoginPageProps
               )}
             </Button>
           </form>
+
+          <p className="mt-4 text-sm text-center">
+            <Link to="/forgot-password" className="text-indigo-600 hover:underline">Forgot password?</Link>
+          </p>
 
           {/* Dev hint */}
           <p className="mt-4 text-xs text-gray-400 text-center">

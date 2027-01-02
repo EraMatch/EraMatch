@@ -16,6 +16,7 @@ from app.schemas.auth import (
     ForgotPasswordRequest,
     ResetPasswordRequest,
     CandidateLoginRequest,
+    CandidateResetRequest,
     CandidateAuthResponse,
     LogoutResponse,
 )
@@ -122,6 +123,7 @@ __all__ = [
     "ForgotPasswordRequest",
     "ResetPasswordRequest",
     "CandidateLoginRequest",
+    "CandidateResetRequest",
     "CandidateAuthResponse",
     "LogoutResponse",
     # Candidate

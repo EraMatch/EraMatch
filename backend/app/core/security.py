@@ -1,6 +1,7 @@
 """
 Security utilities: JWT tokens, password hashing.
 """
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
@@ -83,3 +84,8 @@ def decode_token(token: str) -> dict[str, Any] | None:
         return payload
     except JWTError:
         return None
+
+
+def password_mark(password_hash: str | None) -> str:
+    """Ties a reset link to the password it replaces, so it works once."""
+    return hashlib.sha256((password_hash or "").encode()).hexdigest()[:16]

@@ -2,13 +2,19 @@ from uuid import UUID
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel import select, update
 
-from app.core.security import verify_password, hash_password, create_access_token, create_refresh_token, decode_token
+from app.core.security import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    hash_password,
+    password_mark,
+    verify_password,
+)
 from app.core.exceptions import UnauthorizedException
 from app.models import User, Organization, OrganizationUser
 from app.schemas import TokenResponse, AdminLoginResponse, AdminLoginResponseUser, ForgotPasswordRequest, ResetPasswordRequest
 from app.core.config import settings
 import asyncio
-import hashlib
 import logging
 from datetime import timedelta, datetime
 from fastapi import HTTPException
@@ -16,11 +22,6 @@ from app.services.email import EmailService
 from app.services.login_limits import login_guard
 
 logger = logging.getLogger(__name__)
-
-
-def _password_mark(password_hash: str) -> str:
-    """Ties a reset link to the password it replaces, so it works once."""
-    return hashlib.sha256((password_hash or "").encode()).hexdigest()[:16]
 
 
 class AuthService:
@@ -165,7 +166,7 @@ class AuthService:
             extra_data={
                 "role": "admin",
                 "type": "password_reset",
-                "pwf": _password_mark(org.admin_password_hash),
+                "pwf": password_mark(org.admin_password_hash),
             }
         )
 
@@ -212,7 +213,7 @@ class AuthService:
             
             if not org:
                 raise UnauthorizedException("Organization not found")
-            if payload.get("pwf") != _password_mark(org.admin_password_hash):
+            if payload.get("pwf") != password_mark(org.admin_password_hash):
                 raise UnauthorizedException("Reset link already used")
 
             # Update password
@@ -253,7 +254,7 @@ class AuthService:
             extra_data={
                 "role": user.role,
                 "type": "password_reset",
-                "pwf": _password_mark(user.password_hash),
+                "pwf": password_mark(user.password_hash),
             }
         )
 
@@ -300,7 +301,7 @@ class AuthService:
             
             if not user:
                 raise UnauthorizedException("User not found")
-            if payload.get("pwf") != _password_mark(user.password_hash):
+            if payload.get("pwf") != password_mark(user.password_hash):
                 raise UnauthorizedException("Reset link already used")
 
             # Update password

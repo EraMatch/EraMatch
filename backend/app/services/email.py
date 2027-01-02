@@ -1,6 +1,7 @@
 """
 Email service using fastapi-mail
 """
+import html as html_text
 from pathlib import Path
 from fastapi_mail import FastMail, MessageSchema, ConnectionConfig, MessageType
 from pydantic import EmailStr
@@ -133,6 +134,27 @@ class EmailService:
         </html>
         """
         return await EmailService.send_email_async(subject, email, html)
+
+    @staticmethod
+    async def send_candidate_reset_email(email: str, name: str, accounts: list[tuple[str, str, str]]):
+        """accounts: (company, username, link), one for each company that invited this person."""
+        rows = "".join(
+            f"<p><strong>{html_text.escape(company)}</strong>, username <code>{html_text.escape(username)}</code><br>"
+            f'<a href="{html_text.escape(link)}">Set a new password</a></p>'
+            for company, username, link in accounts
+        )
+        body = f"""
+        <html>
+            <body>
+                <h2>Hello {html_text.escape(name)},</h2>
+                <p>We received a request to reset your password. The link works once, for 15 minutes.</p>
+                {rows}
+                <p>If you did not ask for this, ignore this email. Your password stays the same.</p>
+                <p>The EraMatch Team</p>
+            </body>
+        </html>
+        """
+        return await EmailService.send_email_async("EraMatch - Password Reset Request", email, body)
 
     @staticmethod
     async def send_rejection_email(email: str, name: str, position_title: str):
