@@ -7,6 +7,7 @@ import { useCandidateHome } from '../hooks/candidate/useCandidateHome';
 import { useQuery } from '@tanstack/react-query';
 import { candidateService } from '../services/candidate.service';
 import { describeOutcome, outcomeFor } from '../utils/outcomes';
+import { canJoin, interviewTime } from '../utils/interview';
 
 interface CandidateHomePageProps {
   onOpenTestingPage?: () => void;
@@ -57,7 +58,7 @@ export function CandidateHomePage({
 }: CandidateHomePageProps) {
   const navigate = useNavigate();
   const { data: rawHomeData, isLoading } = useCandidateHome();
-  const { data: outcomes } = useQuery({ queryKey: ['candidate', 'outcomes'], queryFn: candidateService.getOutcomes });
+  const { data: outcomes } = useQuery({ queryKey: ['candidate', 'outcomes'], queryFn: candidateService.getOutcomes, staleTime: 0, refetchInterval: 60_000 });
   const homeData = rawHomeData as HomeData | null ?? null;
   const remoteNotifications: Notification[] = (homeData?.notifications || []).map((n: any) => ({
     ...n,
@@ -89,6 +90,9 @@ export function CandidateHomePage({
   const waiting = outcome
     ? describeOutcome(outcome)
     : { label: 'Waiting', next: 'There is nothing to do right now. Check back later.' };
+
+  const interview = currentStage?.stage_type === 'live_interview' ? outcome : undefined;
+  const early = !canJoin(interview);
 
   const unreadCount = notifications.filter(n => !n.read).length;
 
@@ -250,6 +254,12 @@ export function CandidateHomePage({
                               ? 'You have started this stage. Continue to complete it.'
                               : 'Complete this stage to advance in your application'}
                           </p>
+                          {interview?.interview_at && (
+                            <p className="mt-[8px] text-[14px] font-medium text-black">{interviewTime(interview)}</p>
+                          )}
+                          {early && !interview?.meeting_link && (
+                            <p className="text-[13px] text-[#6b7280]">You can join 15 minutes before.</p>
+                          )}
                         </div>
                       </div>
 
@@ -266,12 +276,20 @@ export function CandidateHomePage({
                           </div>
                         </div>
 
+                        {interview?.meeting_link ? (
+                          <a href={interview.meeting_link} target="_blank" rel="noopener noreferrer"
+                            className="inline-flex items-center bg-[#6366f1] hover:bg-[#5558e3] text-white h-[36px] px-[20px] rounded-[6px] text-[14px]">
+                            Open meeting link
+                          </a>
+                        ) : (
                         <Button
                           onClick={handleStartStage}
+                          disabled={early}
                           className="bg-[#6366f1] hover:bg-[#5558e3] text-white h-[36px] px-[20px] rounded-[6px] font-['Arimo',sans-serif] text-[14px]"
                         >
                           {currentStage.status === 'in_progress' ? 'Continue' : 'Start Now'}
                         </Button>
+                        )}
                       </div>
                     </>
                   ) : (

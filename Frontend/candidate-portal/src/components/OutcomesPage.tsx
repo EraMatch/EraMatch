@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { candidateService, type Outcome } from '../services/candidate.service';
 import { canAnswerOffer, describeOutcome } from '../utils/outcomes';
+import { interviewTime } from '../utils/interview';
 import { m3 } from '../styles/m3';
 
 function OfferActions({ offerId }: { offerId: string }) {
@@ -50,6 +51,10 @@ function OutcomeCard({ outcome }: { outcome: Outcome }) {
                 {outcome.updated_at && ` · updated ${new Date(outcome.updated_at).toLocaleDateString()}`}
             </p>
             <p className="mt-3 text-sm">{next}</p>
+            {outcome.interview_at && <p className="mt-1 text-sm font-medium">{interviewTime(outcome)}</p>}
+            {outcome.meeting_link && (
+                <a className={`${m3.outlined} mt-4`} href={outcome.meeting_link} target="_blank" rel="noopener noreferrer">Open meeting link</a>
+            )}
             {canAnswerOffer(outcome) && <OfferActions offerId={outcome.offer_id!} />}
         </li>
     );
@@ -57,7 +62,7 @@ function OutcomeCard({ outcome }: { outcome: Outcome }) {
 
 export function OutcomesPage() {
     const navigate = useNavigate();
-    const { data, error, isLoading, refetch } = useQuery({ queryKey: ['candidate', 'outcomes'], queryFn: candidateService.getOutcomes });
+    const { data, error, isLoading, refetch } = useQuery({ queryKey: ['candidate', 'outcomes'], queryFn: candidateService.getOutcomes, staleTime: 0 });
 
     return (
         <main className={m3.page}>
