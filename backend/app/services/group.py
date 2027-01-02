@@ -3179,6 +3179,9 @@ class GroupService:
             )
             # Keep the denormalized cache on the group row in sync
             group.filtration_flow = data.filtration_flow
+            # a new group waits for its stages, hr can open it from here on
+            if data.filtration_flow and group.status == "On Hold":
+                group.status = "Live"
 
         self.session.add(group)
         await self.session.commit()

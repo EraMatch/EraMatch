@@ -94,6 +94,8 @@ export function FiltrationFlowConfigModal({
     ));
   };
 
+  const [problem, setProblem] = useState('');
+
   const handleSave = async () => {
     const enabledFlow = filtrationModules
       .filter(m => m.enabled)
@@ -102,6 +104,7 @@ export function FiltrationFlowConfigModal({
 
     try {
       setIsSaving(true);
+      setProblem('');
 
       const finalGithubCount = needsGithubQuestions ? githubQuestionsCount : 0;
       const finalUseGithubVideo = needsGithubQuestions ? useGithubVideo : false;
@@ -111,7 +114,6 @@ export function FiltrationFlowConfigModal({
       if (groupData?.id) {
         await api.recruiter.updateGroup(groupData.id, {
           filtration_flow: enabledFlow,
-          status: 'Live',
           github_questions_count: finalGithubCount,
           use_github_questions_video_interview: finalUseGithubVideo,
           use_github_questions_live_interview: finalUseGithubLive,
@@ -120,12 +122,7 @@ export function FiltrationFlowConfigModal({
 
       onSave(enabledFlow, finalGithubCount, finalUseGithubVideo, finalUseGithubLive);
     } catch (err) {
-      console.error('Failed to save flow config:', err);
-      // Still call onSave even if backend update fails
-      const finalGithubCount = needsGithubQuestions ? githubQuestionsCount : 0;
-      const finalUseGithubVideo = needsGithubQuestions ? useGithubVideo : false;
-      const finalUseGithubLive = needsGithubQuestions ? useGithubLive : false;
-      onSave(enabledFlow, finalGithubCount, finalUseGithubVideo, finalUseGithubLive);
+      setProblem(err instanceof Error && err.message ? err.message : 'The stages were not saved. Try again.');
     } finally {
       setIsSaving(false);
     }
@@ -302,6 +299,12 @@ export function FiltrationFlowConfigModal({
             )}
           </p>
         </div>
+
+        {problem && (
+          <div role="alert" className="mb-4 p-3 rounded-[8px] bg-red-50 border border-red-200 text-[13px] text-red-700">
+            {problem}
+          </div>
+        )}
 
         <div className="flex gap-3">
           <button

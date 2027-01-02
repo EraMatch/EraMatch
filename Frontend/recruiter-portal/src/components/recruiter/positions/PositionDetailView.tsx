@@ -2950,7 +2950,7 @@ export function PositionDetailView({
           onClose={() => setShowFlowConfigModal(false)}
           groupData={pendingGroupData}
           onSave={async (_flowConfig) => {
-            // The modal already called api.recruiter.updateGroup (sets status + filtration_flow)
+            // The modal already called api.recruiter.updateGroup (the server opens the group)
             // Just close and refresh the group list
             setShowFlowConfigModal(false);
             queryClient.invalidateQueries({ queryKey: queryKeys.positions.detail(positionId) });
