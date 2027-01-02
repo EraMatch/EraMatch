@@ -797,7 +797,11 @@ async def interview_planned(
     """record the plan and tell the candidate. the caller commits, then delivers"""
     was = f"{before:%Y-%m-%d %H:%M} UTC" if before else None
     at = f"{live.scheduled_at:%Y-%m-%d %H:%M} UTC" if live.scheduled_at else "any time"
-    add_event(session, app, stage_id, "interview_scheduled", was, at, user=user)
+    same = was == at
+    add_event(
+        session, app, stage_id, "interview_scheduled", None if same else was, at, user=user,
+        reason="same time, new length or link" if same else None,
+    )
 
     if live.scheduled_at:
         lines = [

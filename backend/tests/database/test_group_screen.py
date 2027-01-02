@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.core.exceptions import BadRequestException, ForbiddenException, NotFoundException
-from app.models import LiV2Session
+from app.models import CandidateApplication, LiV2Session
 from app.schemas.group import CandidateNoteCreate, GroupDeleteRequest, GroupUpdateRequest, ScheduleInterviewRequest
 
 pytestmark = pytest.mark.asyncio
@@ -125,3 +125,16 @@ async def test_the_interview_time_is_kept_and_can_be_changed(world):
 async def test_a_bad_interview_plan_is_refused(bad):
     with pytest.raises(ValueError):
         ScheduleInterviewRequest(application_id="50a3ed92-64bb-5ad1-9da8-01fe5dd6b644", **bad)
+
+
+async def test_nobody_joins_long_before_their_interview(world):
+    from app.core.exceptions import BadRequestException
+    from app.services.live_interview import token
+
+    person = await world.person(90, stage="live_interview")
+    await frozen_setup(world)
+    await world.set_state("live_interview", "active")
+    await world.service().schedule_live_interview(world.group.id, booking(person))
+    app = await world.db.get(CandidateApplication, person.id)
+    with pytest.raises(BadRequestException, match="15 minutes before"):
+        await token.generate_session_token_service(world.db, person.id, app.candidate_id, app.organization_id)
