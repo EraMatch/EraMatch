@@ -7,6 +7,7 @@ import { RecordedInterviewFlow } from './components/RecordedInterviewFlow';
 import { LiveInterviewFlow } from './components/LiveInterviewFlow';
 import { ConsentGate } from './components/ConsentGate';
 import { OutcomesPage } from './components/OutcomesPage';
+import { ForgotPasswordPage, ResetPasswordPage } from './components/PasswordPages';
 
 // Error Page Component
 const ErrorPage = () => (
@@ -97,6 +98,16 @@ export const router = createBrowserRouter([
     {
         path: "/login",
         element: <CandidateLoginWrapper />,
+        errorElement: <ErrorPage />,
+    },
+    {
+        path: "/forgot-password",
+        element: <ForgotPasswordPage />,
+        errorElement: <ErrorPage />,
+    },
+    {
+        path: "/reset-password",
+        element: <ResetPasswordPage />,
         errorElement: <ErrorPage />,
     },
     {

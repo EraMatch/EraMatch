@@ -14,9 +14,8 @@ MAX_PER_ADDRESS = 5
 MAX_PER_ACCOUNT = 20
 
 
-@asynccontextmanager
-async def login_guard(session: AsyncSession, kind: str, name: str, ip: str | None = None):
-    """Count the attempt before the password is checked; forget it on success."""
+async def count_attempt(session: AsyncSession, kind: str, name: str, ip: str | None = None) -> tuple[str, str]:
+    """Count one attempt and refuse when there were too many. Returns the name and address as stored."""
     name, ip = name.strip().lower()[:255], (ip or "")[:64]
     attempt = LoginAttempt(kind=kind, name=name, ip=ip)
     session.add(attempt)
@@ -42,6 +41,13 @@ async def login_guard(session: AsyncSession, kind: str, name: str, ip: str | Non
             detail="Too many attempts. Try again in 15 minutes.",
             headers={"Retry-After": str(int(WINDOW.total_seconds()))},
         )
+    return name, ip
+
+
+@asynccontextmanager
+async def login_guard(session: AsyncSession, kind: str, name: str, ip: str | None = None):
+    """Count the attempt before the password is checked; forget it on success."""
+    name, ip = await count_attempt(session, kind, name, ip)
 
     yield
 

@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class LoginRequest(BaseModel):
@@ -72,6 +72,19 @@ class ResetPasswordRequest(BaseModel):
     """Reset password request body."""
     token: str
     password: str
+
+
+class CandidateResetRequest(BaseModel):
+    """Set a new candidate password with the link from the email."""
+    token: str
+    password: str = Field(min_length=8)
+
+    @field_validator("password")
+    @classmethod
+    def fits_bcrypt(cls, value: str) -> str:
+        if len(value.encode()) > 72:
+            raise ValueError("The password is too long.")
+        return value
 
 
 class CandidateLoginRequest(BaseModel):

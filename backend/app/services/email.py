@@ -1,6 +1,7 @@
 """
 Email service using fastapi-mail
 """
+import html as html_text
 from pathlib import Path
 from fastapi_mail import FastMail, MessageSchema, ConnectionConfig, MessageType
 from pydantic import EmailStr
@@ -9,27 +10,42 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Configure the connection using settings from .env
-conf = ConnectionConfig(
-    MAIL_USERNAME=settings.SMTP_USER or "",
-    MAIL_PASSWORD=settings.SMTP_PASSWORD or "",
-    MAIL_FROM=settings.EMAILS_FROM_EMAIL or "admin@eramatch.com",
-    MAIL_PORT=settings.SMTP_PORT or 587,
-    MAIL_SERVER=settings.SMTP_HOST or "smtp.gmail.com",
-    MAIL_FROM_NAME=settings.EMAILS_FROM_NAME or "EraMatch HR",
-    MAIL_STARTTLS=True,
-    MAIL_SSL_TLS=False,
-    USE_CREDENTIALS=bool(settings.SMTP_USER),
-    VALIDATE_CERTS=True,
-)
 
-fast_mail = FastMail(conf)
+def _connection() -> ConnectionConfig:
+    return ConnectionConfig(
+        MAIL_USERNAME=settings.SMTP_USER or "",
+        MAIL_PASSWORD=settings.SMTP_PASSWORD or "",
+        MAIL_FROM=settings.EMAILS_FROM_EMAIL or "admin@eramatch.com",
+        MAIL_PORT=settings.SMTP_PORT or 587,
+        MAIL_SERVER=settings.SMTP_HOST or "smtp.gmail.com",
+        MAIL_FROM_NAME=settings.EMAILS_FROM_NAME or "EraMatch HR",
+        MAIL_STARTTLS=settings.SMTP_TLS,
+        MAIL_SSL_TLS=False,
+        # a password never goes over a connection without tls
+        USE_CREDENTIALS=settings.SMTP_TLS and bool(settings.SMTP_USER),
+        VALIDATE_CERTS=True,
+    )
+
+
+fast_mail = FastMail(_connection())
+
+
+def _configured() -> bool:
+    """a login, or a local test inbox that needs none."""
+    if settings.SMTP_TLS:
+        return bool(settings.SMTP_USER and settings.SMTP_PASSWORD)
+    return bool(settings.SMTP_HOST)
+
+
+def candidate_login_url() -> str:
+    return f"{settings.CANDIDATE_URL.rstrip('/')}/login"
+
 
 class EmailService:
     @staticmethod
     async def send_email_async(subject: str, email_to: str, html_content: str) -> str:
         """returns sent, failed or not_configured. it never raises."""
-        if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
+        if not _configured():
             logger.warning(f"SMTP not fully configured. Simulating email to {email_to} with subject '{subject}'")
             # the body can hold passwords and reset links, so it is never logged
             return "not_configured"
@@ -102,26 +118,6 @@ class EmailService:
         return await EmailService.send_email_async(subject, email, html)
 
     @staticmethod
-    async def send_stage_invitation_email(email: str, name: str, stage_title: str, group_id: str):
-        """Sent when a recruiter starts a stage for a candidate."""
-        login_url = "https://eramatch.com/login"
-        subject = f"Action Required: EraMatch {stage_title} Invitation"
-        html = f"""
-        <html>
-            <body>
-                <h2>Hello {name},</h2>
-                <p>You have been invited to complete the <strong>{stage_title}</strong> stage for your application.</p>
-                <p>Please use the link below to log in with your username and begin this stage:</p>
-                <p><a href="{login_url}" style="display: inline-block; padding: 12px 24px; background-color: #6366f1; color: #fff; text-decoration: none; border-radius: 6px;">Log In & Start {stage_title}</a></p>
-                <p>We wish you the best of luck!</p>
-                <br>
-                <p>Best regards,<br>The EraMatch Recruiting Team</p>
-            </body>
-        </html>
-        """
-        return await EmailService.send_email_async(subject, email, html)
-
-    @staticmethod
     async def send_password_reset_email(email: str, name: str, reset_link: str):
         """Sent when a user requests a password reset."""
         subject = f"EraMatch - Password Reset Request"
@@ -138,6 +134,27 @@ class EmailService:
         </html>
         """
         return await EmailService.send_email_async(subject, email, html)
+
+    @staticmethod
+    async def send_candidate_reset_email(email: str, name: str, accounts: list[tuple[str, str, str]]):
+        """accounts: (company, username, link), one for each company that invited this person."""
+        rows = "".join(
+            f"<p><strong>{html_text.escape(company)}</strong>, username <code>{html_text.escape(username)}</code><br>"
+            f'<a href="{html_text.escape(link)}">Set a new password</a></p>'
+            for company, username, link in accounts
+        )
+        body = f"""
+        <html>
+            <body>
+                <h2>Hello {html_text.escape(name)},</h2>
+                <p>We received a request to reset your password. The link works once, for 15 minutes.</p>
+                {rows}
+                <p>If you did not ask for this, ignore this email. Your password stays the same.</p>
+                <p>The EraMatch Team</p>
+            </body>
+        </html>
+        """
+        return await EmailService.send_email_async("EraMatch - Password Reset Request", email, body)
 
     @staticmethod
     async def send_rejection_email(email: str, name: str, position_title: str):
@@ -172,30 +189,12 @@ class EmailService:
         return await EmailService.send_email_async(subject, email, html)
 
     @staticmethod
-    async def send_offer_email(email: str, name: str, position_title: str):
-        """Sent when a candidate receives a final offer."""
-        subject = f"Congratulations! EraMatch Offer for {position_title}"
-        html = f"""
-        <html>
-            <body>
-                <h2>Congratulations {name}!</h2>
-                <p>We are thrilled to extend you an offer for the position of <strong>{position_title}</strong>.</p>
-                <p>Please log in to your Candidate Portal to review the details of your offer and provide your decision.</p>
-                <p>We look forward to welcoming you to the team!</p>
-                <br>
-                <p>Best regards,<br>The EraMatch Recruiting Team</p>
-            </body>
-        </html>
-        """
-        return await EmailService.send_email_async(subject, email, html)
-
-    @staticmethod
     async def send_group_credentials_email(
         email: str, name: str, group_name: str,
         temp_password: str, group_id: str, username: str = ""
     ):
         """Sent when a candidate is added to a new group with fresh credentials."""
-        login_url = "https://eramatch.com/login"
+        login_url = candidate_login_url()
         subject = f"EraMatch - Your New Group Credentials"
         html = f"""
         <html>

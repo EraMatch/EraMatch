@@ -14,7 +14,20 @@ function getUserIdFromToken(token: string): string {
     } catch { return '' }
 }
 
+async function post(path: string, body: object): Promise<void> {
+    const res = await fetch(`${API_URL}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+    }).catch(() => { throw new Error('We could not reach the server. Try again.'); });
+    if (res.ok) return;
+    const { detail } = await res.json().catch(() => ({ detail: '' }));
+    throw new Error(typeof detail === 'string' && detail ? detail : 'Something went wrong. Try again.');
+}
+
 export const authService = {
+    forgotPassword: (email: string) => post('/candidate/forgot-password', { email }),
+    resetPassword: (token: string, password: string) => post('/candidate/reset-password', { token, password }),
     login: async (username: string, pass: string) => {
         const payload = { username, password: pass };
 
