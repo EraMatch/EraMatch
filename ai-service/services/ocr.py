@@ -2,6 +2,7 @@
 cv text with liteparse. pages that already have text are kept, only the others
 are read with ocr (ocria-nano by default, on cpu).
 """
+import re
 import threading
 import unicodedata
 
@@ -22,6 +23,23 @@ class OcrUnavailable(Exception):
 
 def _usable(text: str) -> bool:
     return sum(ch.isalnum() for ch in text) >= MIN_CHARS
+
+
+def _letters(text: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFKC", text).lower() if ch.isalnum())
+
+
+def _page_text(page) -> str:
+    """
+    the markdown of a page, with the lines it left out on top. liteparse takes the
+    first line for a page header and drops it, and that is where the email and phone are.
+    """
+    if not page.markdown:
+        return page.text
+    kept = _letters(page.markdown)
+    pieces = (piece.strip() for line in page.text.splitlines() for piece in re.split(r"\s{2,}|\s\|\s", line))
+    lost = [piece for piece in pieces if len(_letters(piece)) > 3 and _letters(piece) not in kept]
+    return "\n".join([*lost, "", page.markdown]) if lost else page.markdown
 
 
 def _ready(engine: str) -> None:
@@ -50,7 +68,7 @@ def extract_text(path: str, engine: str) -> dict:
         native = LiteParse(ocr_enabled=False, output_format="markdown", quiet=True).parse(path)
     except Exception as exc:
         raise UnreadableFile(f"the file is damaged or protected ({exc})") from exc
-    pages = {p.page_num: p.markdown or p.text for p in native.pages}
+    pages = {p.page_num: _page_text(p) for p in native.pages}
 
     missing = sorted(n for n, text in pages.items() if not _usable(text))
     if engine == "none":
@@ -68,7 +86,7 @@ def extract_text(path: str, engine: str) -> dict:
         except Exception as exc:
             raise OcrUnavailable(f"ocr failed: {exc}") from exc
         for page in scanned.pages:
-            pages[page.page_num] = page.markdown or page.text
+            pages[page.page_num] = _page_text(page)
 
     text = "\n\n".join(pages[n].strip() for n in sorted(pages)).strip()
     text = unicodedata.normalize("NFKC", text)  # arabic presentation forms
