@@ -1556,6 +1556,7 @@ class RecruiterService:
                 raise BadRequestException("Decide on this candidate from the group results")
             application.status = data.status
         if data.group_id is not None:
+            await self._require_owned(CandidateGroup, data.group_id, "Group")
             application.group_id = data.group_id
             
         self.session.add(application)

@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 from app.models import (
     Assessment,
     AssessmentSection,
+    CandidateGroup,
     GroupStageConfig,
     QuestionBank,
     SectionQuestionPool,
@@ -26,6 +27,16 @@ class AssessmentService:
         self.session = session
 
     async def create_assessment(self, request_data: AssessmentCreateRequest, user_id: UUID, organization_id: UUID) -> Assessment:
+        owned = await self.session.execute(
+            select(CandidateGroup.id).where(
+                CandidateGroup.id == request_data.group_id,
+                CandidateGroup.position_id == request_data.position_id,
+                CandidateGroup.organization_id == organization_id,
+            )
+        )
+        if owned.scalar_one_or_none() is None:
+            raise HTTPException(status_code=404, detail="Group not found")
+
         try:
             existing_assessment_q = select(Assessment).where(
                 Assessment.group_id == request_data.group_id,
