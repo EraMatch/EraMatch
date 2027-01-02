@@ -67,3 +67,12 @@ def test_engine_names_from_the_settings_page(monkeypatch):
     ocr.extract_text("cv.pdf", "ocria_nano")
     assert ocr.extract_text("cv.pdf", "none")["ocr_pages"] == []
     assert asked == [("ocria-nano", "2")]
+
+
+def test_a_dropped_contact_line_is_put_back(monkeypatch):
+    plain = f"  Mona Adel\n  mona@example.com | +20 100 000 1795\n\nSKILLS          ABOUT ME\nPython, SQL     {LONG}"
+    markdown = f"# Mona Adel\n\n## SKILLS\n\nPython, **SQL**\n\n## ABOUT ME\n\n{LONG}"
+    page = SimpleNamespace(page_num=1, markdown=markdown, text=plain)
+    fake(monkeypatch, {})
+    monkeypatch.setattr(sys.modules["liteparse"].LiteParse, "parse", lambda self, path: SimpleNamespace(pages=[page]))
+    assert ocr.extract_text("cv.pdf", "none")["text"] == f"mona@example.com\n+20 100 000 1795\n\n{markdown}"
