@@ -15,6 +15,7 @@ from world import add_interview, make_org
 import app.models as m
 from app.api import deps
 from app.main import app
+from app.services.consent import CONSENT_VERSION
 
 LISTED = Path(__file__).with_name("routes.txt")
 SCHEMA = app.openapi()
@@ -120,10 +121,12 @@ def value(schema, name, ids, depth=0):
     return ids.get(name) or "x" * max(8, schema.get("minLength", 0))
 
 
-def call(client, route, headers, ids):
+def call(client, route, headers, ids, sent_ids=None):
+    """ids go in the path, sent_ids in the query and the body."""
+    path_ids, ids = ids, sent_ids or ids
     method, path = route.split()
     operation = SCHEMA["paths"][path][method.lower()]
-    url = re.sub(r"\{(\w+)\}", lambda match: str(ids.get(match[1]) or uuid.uuid4()), path)
+    url = re.sub(r"\{(\w+)\}", lambda match: str(path_ids.get(match[1]) or uuid.uuid4()), path)
     params = {
         p["name"]: value(p["schema"], p["name"], ids)
         for p in operation.get("parameters", [])
@@ -159,6 +162,8 @@ def nothing_leaves(monkeypatch, tmp_path):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(settings, "DEBUG", True)
+    monkeypatch.setattr(settings, "AI_SERVICE_KEY", uuid.uuid4().hex * 2)
+    monkeypatch.setattr(settings, "WEBHOOK_SECRET", uuid.uuid4().hex)
     monkeypatch.setattr(settings, "AI_SERVICE_URL", "http://127.0.0.1:9")
     monkeypatch.setattr(Task, "apply_async", lambda *args, **kwargs: None)
     for name in [n for n in vars(EmailService) if n.startswith("send")]:
@@ -176,12 +181,14 @@ def add_everything(db, world):
 
     group = add(m.CandidateGroup(position_id=world.position.id, organization_id=org, group_name=f"group {tag}"))
     assessment = add(m.Assessment(organization_id=org, title=f"assessment {tag}"))
+    first = None
     for order, kind in enumerate(("assessment", "ai_interview", "live_interview"), start=1):
         stage = add(m.GroupStageConfig(
             group_id=group.id, organization_id=org, stage_type=kind, stage_order=order, state="active",
             config_id=assessment.id if kind == "assessment" else None,
         ))
         add(m.CandidateStageProgress(application_id=world.application.id, stage_id=stage.stage_id, status="unlocked"))
+        first = stage.stage_id if order == 1 else first
     world.position.job_title = f"engineer {tag}"
     world.application.group_id = group.id
     add(world.application)
@@ -201,6 +208,7 @@ def add_everything(db, world):
         import_type="Generative", source_filename=tag, draft_questions=[],
     ))
     add(m.UserPermission(user_id=world.users["hr"].id))
+    add(m.ConsentRecord(candidate_id=world.candidate.id, organization_id=org, version=CONSENT_VERSION))
     interview, response = add_interview(db, world)
     return {
         "group_id": group.id, "position_id": world.position.id, "candidate_id": world.candidate.id,
@@ -208,7 +216,7 @@ def add_everything(db, world):
         "question_id": question.id, "rubric_id": rubric.id, "offer_id": offer.id, "request_id": request.id,
         "job_id": job.id, "task_id": job.id, "user_id": world.users["hr"].id, "session_id": interview.session_id,
         "interview_id": interview.session_id, "response_id": response.response_id, "stage_type": "assessment",
-        "stage": "assessment", "view": "today",
+        "stage": "assessment", "view": "today", "stage_id": first,
     }
 
 
@@ -240,12 +248,17 @@ def rows(db, tables):
     }
 
 
-def test_another_organization_sees_and_changes_nothing(client, db, two_orgs):
+@pytest.mark.parametrize("path", ["our ids in the path", "their ids in the path"])
+def test_another_organization_sees_and_changes_nothing(client, db, two_orgs, path):
     ours, theirs = two_orgs
     ids = {k: str(v) for k, v in add_everything(db, ours).items()}
-    own_ids = {v for v in ids.values() if len(v) == 36} | {str(ours.org.id)}
     tables = [name for (name,) in db.execute(text("select tablename from pg_tables where schemaname = 'public'"))]
     mine = {row for row in rows(db, tables) if str(theirs.org.id) not in row[1]}
+    path_ids = ids
+    if path.startswith("their"):
+        path_ids = {k: str(v) for k, v in add_everything(db, theirs).items()}
+    own_ids = {v for v in ids.values() if len(v) == 36} | {str(ours.org.id)}
+    known = rows(db, tables)
     seen, touched = {}, {}
 
     order = ["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -254,7 +267,7 @@ def test_another_organization_sees_and_changes_nothing(client, db, two_orgs):
         if who in ("public", "service") or route.endswith(STREAMS) or "logout" in route:
             continue
         for role in ALLOWED[who]:
-            response = call(client, route, theirs.headers[role], ids)
+            response = call(client, route, theirs.headers[role], path_ids, ids)
             request = response.request
             sent = f"{request.url} {request.content!r}"
             if ours.tag in response.text or any(i in response.text and i not in sent for i in own_ids):
@@ -264,8 +277,46 @@ def test_another_organization_sees_and_changes_nothing(client, db, two_orgs):
             db.rollback()
             now = rows(db, tables)
             lost = mine - now
-            linked = {row for row in now - mine if any(i in row[1] for i in own_ids)}
+            linked = {row for row in now - known if any(i in row[1] for i in own_ids)}
             if lost or linked:
                 touched[route] = sorted({table for table, _ in lost | linked})
-                mine = (mine & now) | linked
+                mine &= now
+            known |= now
     assert {"shown": seen, "changed or linked": touched} == {"shown": {}, "changed or linked": {}}
+
+
+def test_an_answer_to_a_question_of_another_organization_is_refused(client, db, two_orgs):
+    ours, theirs = two_orgs
+    question = add_everything(db, ours)["question_id"]
+    own = add_everything(db, theirs)
+    attempt = m.OngoingAssessment(
+        assessment_id=own["assessment_id"], application_id=theirs.application.id, organization_id=theirs.org.id,
+        assigned_questions={}, status="in_progress",
+    )
+    db.add(attempt)
+    db.commit()
+    answer = {"session_id": str(attempt.id), "question_order": 1, "answer_data": {"text": "x"}}
+    for asked, status in ((question, 404), (own["question_id"], 200)):
+        sent = client.post(
+            "/api/v1/assessment/answer", headers=theirs.headers["candidate"], json={**answer, "question_id": str(asked)}
+        )
+        assert sent.status_code == status, sent.text
+
+
+def test_a_test_of_another_organization_can_not_be_started(client, db, two_orgs):
+    ours, theirs = two_orgs
+    foreign, own = add_everything(db, ours), add_everything(db, theirs)
+    for test, status in ((foreign, 404), (own, 200)):
+        sent = client.post(
+            "/api/v1/assessment/start", headers=theirs.headers["candidate"],
+            json={"stage_id": str(own["stage_id"]), "assessment_id": str(test["assessment_id"])},
+        )
+        assert sent.status_code == status, sent.text
+
+
+def test_a_failed_registration_does_not_show_the_database_error(client, two_orgs):
+    ours, theirs = two_orgs
+    body = {"firstName": "a", "lastName": "b", "email": ours.users["hr"].email, "role": "hr"}
+    sent = client.post("/api/v1/admin/members/register", headers=theirs.headers["admin"], json=body)
+    assert sent.status_code >= 400
+    assert "INSERT" not in sent.text and "$2b$" not in sent.text
