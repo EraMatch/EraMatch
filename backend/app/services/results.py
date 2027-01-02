@@ -47,7 +47,7 @@ from app.models import (
     User,
 )
 from app.schemas.results import HistoryItem
-from app.services.email import EmailService
+from app.services.email import EmailService, candidate_login_url
 from app.services.grading.engine import stage_meta
 
 logger = logging.getLogger(__name__)
@@ -694,8 +694,15 @@ async def undo(
 # ── telling the candidate ────────────────────────────────────────────────────
 
 
-def _mail_body(name: str, *lines: str) -> str:
+def _mail_body(name: str, *lines: str, button: tuple[str, str] | None = None) -> str:
+    """button: (label, address)"""
     text = "".join(f"<p>{html.escape(line)}</p>" for line in lines)
+    if button:
+        label, address = map(html.escape, button)
+        text += (
+            f'<p><a href="{address}" style="display: inline-block; padding: 12px 24px; background-color: #6366f1; '
+            f'color: #fff; text-decoration: none; border-radius: 6px;">{label}</a></p><p>Or open {address}</p>'
+        )
     return f"<html><body><p>Hello {html.escape(name)},</p>{text}<p>The EraMatch Recruiting Team</p></body></html>"
 
 
@@ -816,7 +823,8 @@ async def invite(
     title = stage_title(stage.stage_type)
     message = f"You have been invited to complete the {title} stage for your application. Please log in to your candidate portal to begin."
     _notify(session, app, person, stage.stage_type, kind, f"Invitation: {title}", message)
-    mail = Mail(person.email, f"Action Required: EraMatch {title} Invitation", _mail_body(person.full_name, message))
+    body = _mail_body(person.full_name, message, button=(f"Open {title}", candidate_login_url()))
+    mail = Mail(person.email, f"Action Required: EraMatch {title} Invitation", body)
     await session.flush()
     return _log_mail(session, app, mail, "stage_invitation")
 

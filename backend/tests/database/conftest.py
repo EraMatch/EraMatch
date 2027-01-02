@@ -17,6 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 SERVER = os.getenv("MIGRATION_TEST_SERVER")
+if SERVER:
+    # tests never put work in a real queue
+    os.environ["CELERY_BROKER_URL"] = "memory://"
+    os.environ["CELERY_RESULT_BACKEND"] = "cache+memory://"
 
 
 def pytest_ignore_collect(collection_path, config):
