@@ -10,6 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel import select
 from sqlalchemy import text
 
+from app.core.exceptions import NotFoundException
 from app.core.media import sign_media
 from app.models import CandidateProfile, CandidateApplication, User, Position, CVAnalysis, GitHubAnalysis, QAGProcessingJob
 from app.schemas import CandidateCreate, CandidateUpdate, ApplicationCreate, CandidateResponse, CandidateUploadResponse
@@ -921,7 +922,23 @@ class CandidateService:
         return candidate
 
     # Application operations
+    async def _require_position(self, position_id: UUID) -> None:
+        owned = await self.session.execute(
+            select(Position.id).where(Position.id == position_id, Position.organization_id == self.organization_id)
+        )
+        if owned.scalar_one_or_none() is None:
+            raise NotFoundException("Position not found")
+
     async def create_application(self, candidate_id: UUID, data: ApplicationCreate) -> CandidateApplication:
+        await self._require_position(data.position_id)
+        owned = await self.session.execute(
+            select(CandidateProfile.id).where(
+                CandidateProfile.id == candidate_id, CandidateProfile.organization_id == self.organization_id
+            )
+        )
+        if owned.scalar_one_or_none() is None:
+            raise NotFoundException("Candidate not found")
+
         # Check if already applied
         query = select(CandidateApplication).where(
             CandidateApplication.candidate_id == candidate_id,
@@ -1076,6 +1093,7 @@ class CandidateService:
     async def list_applications_by_candidate(self, candidate_id: UUID) -> list[CandidateApplication]:
         query = select(CandidateApplication).where(
             CandidateApplication.candidate_id == candidate_id,
+            CandidateApplication.organization_id == self.organization_id,
             CandidateApplication.is_deleted == False
         )
         result = await self.session.execute(query)
@@ -1402,6 +1420,7 @@ class CandidateService:
 
     # Bulk Upload
     async def process_zip_upload(self, file_content: bytes, position_id: UUID) -> CandidateUploadResponse:
+        await self._require_position(position_id)
         success_count = 0
         failed_count = 0
         errors = []
@@ -1477,6 +1496,7 @@ class CandidateService:
         )
 
     async def process_multiple_files_upload(self, files: list[tuple[str, bytes]], position_id: UUID) -> CandidateUploadResponse:
+        await self._require_position(position_id)
         success_count = 0
         failed_count = 0
         errors = []

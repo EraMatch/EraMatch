@@ -433,8 +433,18 @@ class AdminService:
             recruitersCount=recruiters_count
         )
 
+    async def _require_member(self, user_id: UUID) -> None:
+        owned = await self.session.execute(
+            select(OrganizationUser.id).where(
+                OrganizationUser.id == user_id, OrganizationUser.organization_id == self.organization_id
+            )
+        )
+        if owned.scalar_one_or_none() is None:
+            raise HTTPException(status_code=404, detail="Member not found")
+
     async def get_member_privileges(self, user_id: UUID) -> MemberPrivilegesResponse:
         """Fetch permission flags for a user."""
+        await self._require_member(user_id)
         org_id = self.organization_id
         
         try:
@@ -483,6 +493,7 @@ class AdminService:
 
     async def update_member_privileges(self, user_id: UUID, permissions: MemberPermissions):
         """Update permission flags for a user."""
+        await self._require_member(user_id)
         try:
             # Check if exists
             res = await self.session.execute(
@@ -709,12 +720,14 @@ class AdminService:
         """Send notifications to the recruiters assigned to this position."""
         try:
             # 1. Fetch position details
-            query = select(Position).where(Position.id == position_id)
+            query = select(Position).where(
+                Position.id == position_id, Position.organization_id == self.organization_id
+            )
             res = await self.session.execute(query)
             position = res.scalar_one_or_none()
             
             if not position:
-                return False
+                raise HTTPException(status_code=404, detail="Position not found")
             
             assigned_ids = []
             if position.assigned_hr_id:
@@ -756,6 +769,8 @@ class AdminService:
                     )
 
             return True
+        except HTTPException:
+            raise
         except Exception as e:
             print(f"Error notifying recruiters: {e}")
             return False
@@ -862,7 +877,9 @@ class AdminService:
         """Get statistics and hired candidate info for a closed position with parallel fetching."""
         try:
             # 1. Overview and Counts in parallel
-            q_pos = select(Position).where(Position.id == position_id)
+            q_pos = select(Position).where(
+                Position.id == position_id, Position.organization_id == self.organization_id
+            )
             q_app_ids = select(CandidateApplication.id).where(CandidateApplication.position_id == position_id)
             q_groups = select(func.count(CandidateGroup.id)).where(CandidateGroup.position_id == position_id)
             

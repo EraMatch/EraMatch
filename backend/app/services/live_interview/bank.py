@@ -14,11 +14,14 @@ from app.services.live_interview.providers import call_with_fallback
 
 async def generate_bank_service(
     db: DbSession,
-    rubric_id: UUID
+    rubric_id: UUID,
+    organization_id: UUID,
 ) -> BankCreate:
     """M_BANK: Generate a question bank based on a frozen rubric."""
     # Fetch rubric
-    result = await db.execute(select(LiV2Rubric).where(LiV2Rubric.id == rubric_id))
+    result = await db.execute(
+        select(LiV2Rubric).where(LiV2Rubric.id == rubric_id, LiV2Rubric.organization_id == organization_id)
+    )
     rubric = result.scalar_one_or_none()
     if not rubric:
         raise HTTPException(status_code=404, detail="Rubric not found")

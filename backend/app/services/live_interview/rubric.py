@@ -162,6 +162,15 @@ async def create_rubric_service(
     rubric_in: RubricCreate
 ) -> LiV2Rubric:
     """Create or overwrite a draft rubric, then link it to the live_interview stage."""
+    owned = await db.execute(
+        select(CandidateGroup.id).where(
+            CandidateGroup.id == rubric_in.group_id,
+            CandidateGroup.organization_id == rubric_in.organization_id,
+        )
+    )
+    if owned.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Group not found")
+
     # Check if a rubric already exists for this group
     query = select(LiV2Rubric).where(
         LiV2Rubric.group_id == rubric_in.group_id,

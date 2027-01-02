@@ -169,7 +169,7 @@ async def generate_bank(
     current_user: CurrentUser
 ):
     """M_BANK: Generate a question bank based on a frozen rubric."""
-    return await generate_bank_service(db, request.rubric_id)
+    return await generate_bank_service(db, request.rubric_id, current_user.organization_id)
 
 @router.post("/bank", response_model=BankResponse)
 async def create_bank(

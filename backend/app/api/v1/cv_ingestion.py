@@ -9,7 +9,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.actor import person_id
 from app.api.deps import get_current_active_user, get_db
-from app.models import OrganizationUser
+from app.models import OrganizationUser, Position
 from app.services.cv_ingestion import CVIngestionService
 import base64
 
@@ -31,6 +31,10 @@ async def upload_zip_ingestion(
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files provided.")
+
+    position = await db.get(Position, position_id)
+    if not position or position.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=404, detail="Position not found.")
 
     service = CVIngestionService(db)
     results = []
