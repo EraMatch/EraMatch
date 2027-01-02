@@ -704,10 +704,11 @@ export const recruiterService = {
     // Schedule Interview
     scheduleInterview: async (groupId: string, data: {
         application_id: string;
-        scheduled_at: string;
+        // empty means they can join at any time
+        scheduled_at: string | null;
+        time_zone?: string | null;
         duration_minutes?: number;
-        interviewer_id?: string;
-        meeting_link?: string;
+        meeting_link?: string | null;
     }) => {
         return fetchAPI<any>(`/recruiter/groups/${groupId}/interviews/schedule`, {
             method: 'POST',
