@@ -41,7 +41,7 @@ DESIGN RULES — FOLLOW EXACTLY
 6. EVIDENCE
    - One authoritative reference (spec, RFC, well-known paper, or official docs) that grounds the correct approach.
 
-7. RUBRIC YES/NO CHECKS (exactly 10 items)
+7. RUBRIC YES/NO CHECKS (4 to 8 items)
    - Binary checks a grader would apply to evaluate the answer.
    - Phrased as: "Does the answer [verb]...?" — objectively verifiable.
    - Cover: core concept (2–3 checks), depth/accuracy (2 checks), trade-offs (2 checks), practical application (2 checks), clarity/structure (1–2 checks).
@@ -65,6 +65,6 @@ OUTPUT FORMAT — RETURN ONLY THIS JSON
 }
 
 - No markdown, no extra keys, no explanation outside the JSON.
-- rubricYesNoChecks must contain exactly 10 items.
+- rubricYesNoChecks must contain 4 to 8 items.
 - Sum of all weights must equal 1.0.
 - expectedKeywords must have between 8 and 15 items.

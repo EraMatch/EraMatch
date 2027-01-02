@@ -84,7 +84,9 @@ class CandidateProgressItem(BaseModel):
     live_interview: CandidateStageStatus = Field(default_factory=CandidateStageStatus)
     stages: dict[str, CandidateStageStatus] = Field(default_factory=dict)
     meets_criteria: bool = False
-    verdict: str = "pending"
+    verdict: str = "pending"  # pass, fail, conditional, not_graded
+    combined_score: float | None = None  # only when the group set stage weights
+    missing_stages: list[str] = []
     flags: list[IntegrityFlag] = []
     status: str
 
@@ -166,7 +168,7 @@ class GroupDetailResponse(BaseModel):
 class StageStatsResponse(BaseModel):
     completed: int = 0
     total: int = 0
-    avg_score: float = 0.0
+    avg_score: float | None = None
 
 
 class GroupStatsResponse(BaseModel):
@@ -253,7 +255,8 @@ class CloseStageResponse(BaseModel):
     status: int
     stage: str
     candidates_evaluated: int
-    auto_failed_count: int = 0
+    auto_failed_count: int = 0  # always 0, kept for the old page
+    not_completed_count: int = 0
 
 
 class ArchiveGroupRequest(BaseModel):
@@ -317,6 +320,8 @@ class AssessmentMonitoringCandidate(BaseModel):
     retakes_used: int | None = None            # ai_interview only
     auto_verdict: str | None = None            # live_interview only: pass | fail | None
     overall_score_pct: float | None = None     # live_interview only (0–100)
+    grading_status: str = "not_started"
+    decision: str = "undecided"
     # Session backing this candidate's stage attempt (assessment/interview/live session id)
     session_id: UUID | None = None
     # Per-type breakdown for quick-filters. Keys differ by stage:
@@ -333,7 +338,7 @@ class AssessmentMonitoringResponse(BaseModel):
     completed: int = 0
     pending: int = 0
     flagged: int = 0
-    avg_score: float = 0.0
+    avg_score: float | None = None
     pass_threshold: float = 70.0
     integrity_summary: IntegritySummary = IntegritySummary()
     candidates: list[AssessmentMonitoringCandidate] = []
@@ -378,10 +383,11 @@ class CandidateNoteResponse(BaseModel):
 
 
 class CandidateScores(BaseModel):
-    Overall: int = 0
-    Assessment: int = 0
-    Interview: int = 0
-    Github: int = 0
+    # empty means not graded
+    Overall: float | None = None
+    Assessment: float | None = None
+    Interview: float | None = None
+    Github: float | None = None
 
 
 class LiveInterviewData(BaseModel):
@@ -398,6 +404,7 @@ class CandidateDetailResponse(BaseModel):
     Phone: str | None = None
     Location: str | None = None
     Scores: CandidateScores = Field(default_factory=CandidateScores)
+    review_reason: str | None = None  # why the latest grading waits for a person
     Resume_Link: str | None = Field(default=None, alias="Resume Link")
     liveInterviewData: LiveInterviewData | None = None
 

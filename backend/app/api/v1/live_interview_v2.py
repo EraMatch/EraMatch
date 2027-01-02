@@ -3,12 +3,15 @@ from typing import List, Optional
 from uuid import UUID
 
 from app.api.deps import DbSession, CurrentUser, CurrentCandidate
+from app.api.v1.consent import require_consent
+from app.core.ai_service import verify_service_key
 from app.schemas.live_interview_v2 import (
     RubricCreate, RubricUpdate, RubricResponse, RubricDimension,
     BankCreate, BankUpdate, BankResponse,
     DimensionSuggestionRequest, DimensionSuggestionResponse,
     AnchorGenerationRequest, BankGenerationRequest, FreezeResponse
 )
+from app.services import results
 from app.services.live_interview.rubric import (
     suggest_dimensions_service, generate_anchors_service,
     create_rubric_service, get_rubric_service, freeze_rubric_service
@@ -244,7 +247,7 @@ class SessionTokenOut(PydanticBaseModel):
     session_id: str
 
 
-@router.get("/session/token", response_model=SessionTokenOut)
+@router.get("/session/token", response_model=SessionTokenOut, dependencies=[Depends(require_consent)])
 async def get_session_token(
     db: DbSession,
     current_candidate: CurrentCandidate,
@@ -277,7 +280,7 @@ async def get_session_token(
             CandidateApplication.organization_id == current_candidate.organization_id,
             CandidateApplication.is_deleted == False,
             GroupStageConfig.stage_type == "live_interview",
-            GroupStageConfig.state == "active",
+            (GroupStageConfig.state == "active") | (CandidateStageProgress.extended_until > results.now()),
             CandidateStageProgress.status.in_(["unlocked", "in_progress"]),
         )
         .order_by(CandidateStageProgress.unlocked_at.desc().nullslast())
@@ -314,7 +317,11 @@ class SessionCompleteOut(PydanticBaseModel):
     transcript_turns: Optional[int] = None
 
 
-@router.post("/session/{session_id}/complete", response_model=SessionCompleteOut)
+@router.post(
+    "/session/{session_id}/complete",
+    response_model=SessionCompleteOut,
+    dependencies=[Depends(verify_service_key)],
+)
 async def complete_session(
     session_id: UUID,
     payload: SessionCompleteIn,
@@ -326,9 +333,8 @@ async def complete_session(
     Saves the transcript, transitions state to 'completed', and
     enqueues the Judge Agent pipeline as a background task.
 
-    This endpoint is NOT protected by candidate/recruiter auth because it is
-    called server-to-server from the LiveKit worker. The session_id in the URL
-    serves as a capability token (it's a UUID only the agent knows).
+    Called server-to-server, so it takes the shared service key instead of a
+    user token. The candidate also knows the session_id, so it proves nothing.
     """
     return await complete_session_service(
         db=db,

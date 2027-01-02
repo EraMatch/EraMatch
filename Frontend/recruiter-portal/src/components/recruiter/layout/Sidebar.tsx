@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { Home, Briefcase, Users, Settings, Bell, BookOpen, LogOut, ClipboardCheck, AlertTriangle, Activity, ClipboardList, User, WandSparkles, ChevronRight, Sparkles } from 'lucide-react';
+import { Home, Briefcase, Users, Settings, Bell, BookOpen, LogOut, ClipboardCheck, AlertTriangle, Activity, ClipboardList, User, WandSparkles, ChevronRight, Sparkles, BarChart3 } from 'lucide-react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { api } from '../../../services/api';
 import { authService } from '../../../services/auth.service';
+import { aiSettingsService } from '../../../services/aiSettings.service';
 
 type SidebarTask = {
   id: string;
@@ -145,6 +146,11 @@ export function Sidebar() {
 
   const isBackgroundTasksRoute = location.pathname.startsWith('/recruiter/background-tasks');
 
+  const [canSetAI, setCanSetAI] = useState(false);
+  useEffect(() => {
+    aiSettingsService.access().then((r) => setCanSetAI(r.allowed)).catch(() => setCanSetAI(false));
+  }, []);
+
   const getLinkClass = (isActive: boolean) =>
     `w-12 h-12 rounded-xl flex items-center justify-center transition-colors ${isActive
       ? "bg-indigo-50 text-indigo-600"
@@ -227,6 +233,10 @@ export function Sidebar() {
         {/* Candidates Button */}
         <NavLink to="/recruiter/candidates" className={({ isActive }) => getLinkClass(isActive)} title="Candidates">
           <Users size={24} />
+        </NavLink>
+
+        <NavLink to="/recruiter/analytics" className={({ isActive }) => getLinkClass(isActive)} title="Analytics">
+          <BarChart3 size={24} />
         </NavLink>
 
         {/* Question Bank Button - Technical Only */}
@@ -330,6 +340,12 @@ export function Sidebar() {
               </div>
             )}
           </div>
+        )}
+
+        {canSetAI && (
+          <NavLink to="/recruiter/ai-settings" className={({ isActive }) => getLinkClass(isActive)} title="AI settings">
+            <Sparkles size={24} />
+          </NavLink>
         )}
 
         {/* Settings Button */}

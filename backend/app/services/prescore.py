@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from app.integrations.llm import get_llm
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
 
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "ai-service" / "prompts"
@@ -138,6 +139,9 @@ class PreScoreService:
     CRITIC_PASS_THRESHOLD = 0.7
     CRITIC_FLAG_THRESHOLD = 0.4
 
+    def __init__(self, organization_id=None):
+        self.organization_id = organization_id  # whose ai settings the model calls use
+
     def _parse_first_json_object(self, text: str | None) -> dict[str, Any]:
         if not isinstance(text, str) or not text.strip():
             return {}
@@ -177,7 +181,7 @@ class PreScoreService:
                 payload["model"] = model
 
             async with httpx.AsyncClient(timeout=float(settings.PRESCORE_AI_SERVICE_TIMEOUT_SECONDS)) as client:
-                response = await client.post(url, json=payload)
+                response = await client.post(url, json=payload, headers=ai_service_headers(self.organization_id))
                 response.raise_for_status()
                 data = response.json() if response.content else {}
 
@@ -185,7 +189,7 @@ class PreScoreService:
             used_model = str(data.get("model") or model or "") or None
             return content, "ai-service:ollama", used_model
 
-        llm = get_llm(provider=provider, model=model, temperature=0.0)
+        llm = get_llm(provider=provider, model=model, temperature=0.0, task="ranking")
         raw_response = await llm.ainvoke(prompt)
         content = raw_response.content if hasattr(raw_response, "content") else str(raw_response)
         return str(content), provider, model

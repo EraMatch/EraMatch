@@ -40,4 +40,4 @@ Write-Host "  Frontend : http://localhost:5175" -ForegroundColor White
 Write-Host "  Backend  : http://localhost:8002" -ForegroundColor White
 Write-Host "  API Docs : http://localhost:8002/docs" -ForegroundColor White
 Write-Host ""
-Write-Host "Default credentials: admin / 1234" -ForegroundColor Yellow
+Write-Host "Sign in as admin with MASTER_ADMIN_PASSWORD from backend/.env" -ForegroundColor Yellow

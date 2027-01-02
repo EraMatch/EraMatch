@@ -18,9 +18,16 @@ from uuid import UUID
 
 import psycopg2
 import requests
+from sqlmodel import Session, select
 
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
+from app.db.session import sync_session_factory
+from app.models import Position, QuestionBank, QuestionImportJob
+from app.services.question_ai import QuestionAIError
+from app.services.question_generation import generate_row, review
 from worker.celery_app import celery_app
+from worker.jobs import run_once
 
 logger = logging.getLogger(__name__)
 
@@ -458,10 +465,12 @@ def call_ai_generate(
     essay_easy_count: int = 0,
     essay_medium_count: int = 0,
     essay_hard_count: int = 0,
+    organization_id: str | None = None,
 ) -> dict:
     """POST to AI Service /question-import/generate"""
     resp = requests.post(
         f"{AI_SERVICE_URL}/question-import/generate",
+        headers=ai_service_headers(organization_id),
         json={
             "raw_text": raw_text,
             "num_questions": num_questions,
@@ -485,10 +494,11 @@ def call_ai_generate(
     return resp.json()
 
 
-def call_ai_extract(raw_text: str) -> dict:
+def call_ai_extract(raw_text: str, organization_id: str | None = None) -> dict:
     """POST to AI Service /question-import/extract"""
     resp = requests.post(
         f"{AI_SERVICE_URL}/question-import/extract",
+        headers=ai_service_headers(organization_id),
         json={"raw_text": raw_text},
         timeout=900,
     )
@@ -499,6 +509,7 @@ def call_ai_extract(raw_text: str) -> dict:
 # ─── Celery Task ─────────────────────────────────────────────────────────────
 
 @celery_app.task(bind=True, max_retries=2, default_retry_delay=10, name="question_import.run")
+@run_once(QuestionImportJob)
 def run_question_import(
     self,
     job_id: str,
@@ -593,6 +604,7 @@ def run_question_import(
                 essay_easy_count=essay_easy_count,
                 essay_medium_count=essay_medium_count,
                 essay_hard_count=essay_hard_count,
+                organization_id=org_id,
             )
             questions = ai_result.get("questions", [])
             critic_stats = ai_result.get("critic_stats", {})
@@ -636,12 +648,12 @@ def run_question_import(
                 }
             else:
                 logger.info(f"[QuestionImport] job={job_id} spreadsheet template columns not detected, falling back to AI mapping")
-                ai_result = call_ai_extract(raw_text)
+                ai_result = call_ai_extract(raw_text, org_id)
                 questions = ai_result.get("questions", [])
                 critic_stats = ai_result.get("critic_stats", {})
         else:
             # "extraction" goes through extract endpoint
-            ai_result = call_ai_extract(raw_text)
+            ai_result = call_ai_extract(raw_text, org_id)
             questions = ai_result.get("questions", [])
             critic_stats = ai_result.get("critic_stats", {})
 
@@ -685,3 +697,87 @@ def run_question_import(
     finally:
         if conn:
             conn.close()
+
+
+# ─── Generation from a coverage plan ─────────────────────────────────────────
+
+
+def _run_plan(session: Session, job: QuestionImportJob, position: Position) -> None:
+    """one draft per plan item. every item ends as ok or failed with its reason."""
+    org_id = job.organization_id
+    context = {
+        "title": position.job_title,
+        "description": (position.job_description or "")[:3000],
+        "experience_level": position.experience_level,
+    }
+    texts = list(
+        session.exec(
+            select(QuestionBank.question_text).where(
+                QuestionBank.organization_id == org_id,
+                QuestionBank.is_deleted == False,  # noqa: E712
+                QuestionBank.is_base_question == True,  # noqa: E712
+            )
+        ).all()
+    )
+    items = [dict(item) for item in job.draft_questions or []]
+    job.status = "processing"
+    session.add(job)
+    session.commit()
+
+    for item in items:
+        if item["status"] != "pending":
+            continue
+        cell = item["cell"]
+        try:
+            avoid = [
+                i["text"] for i in items
+                if i.get("text") and i["cell"]["skill"] == cell["skill"]
+            ]
+            row = generate_row(cell, context, org_id, avoid)
+            checks = review(row, texts, org_id)
+            question = QuestionBank(
+                organization_id=org_id,
+                points=10,
+                created_by_user_id=job.created_by_user_id,
+                is_base_question=True,
+                status="draft",
+                checks=checks,
+                **row,
+            )
+            session.add(question)
+            session.flush()
+            texts.append(row["question_text"])
+            item.update(status="ok", question_id=str(question.id), text=row["question_text"], warnings=len(checks))
+        except Exception as exc:
+            session.rollback()
+            logger.warning(f"[QuestionPlan] job={job.id} item failed: {exc}")
+            reason = str(exc) if isinstance(exc, QuestionAIError) else "Could not build this question"
+            item.update(status="failed", error=reason[:300])
+        job.draft_questions = [dict(i) for i in items]
+        session.add(job)
+        session.commit()
+
+    done = sum(i["status"] == "ok" for i in items)
+    job.total_generated = done
+    job.total_flagged = sum(bool(i.get("warnings")) for i in items)
+    job.error_message = None if done == len(items) else f"{len(items) - done} of {len(items)} questions failed"
+    job.status = "completed" if done else "failed"
+    job.completed_at = datetime.utcnow()
+    session.add(job)
+    session.commit()
+
+
+@celery_app.task(name="question_import.generate_from_plan", time_limit=3600)
+def generate_from_plan(job_id: str, position_id: str):
+    with sync_session_factory() as session:
+        job = session.get(QuestionImportJob, UUID(job_id))
+        position = session.get(Position, UUID(position_id))
+        if not job or job.status != "pending":
+            return
+        if not position or position.organization_id != job.organization_id:
+            job.status = "failed"
+            job.error_message = "Position not found"
+            session.add(job)
+            session.commit()
+            return
+        _run_plan(session, job, position)

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from config import MIN_PASSWORD_LENGTH
 from database import get_sqlite_session
 from models import MasterUser
 from schemas import UserCreate, UserResponse
@@ -25,8 +26,8 @@ def create_user(
 ):
     if session.query(MasterUser).filter_by(username=body.username).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already exists")
-    if len(body.password) < 4:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password must be at least 4 characters")
+    if len(body.password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters")
     user = MasterUser(username=body.username, password_hash=hash_password(body.password))
     session.add(user)
     session.commit()

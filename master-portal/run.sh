@@ -41,7 +41,7 @@ echo "  Frontend : http://localhost:5175"
 echo "  Backend  : http://localhost:8002"
 echo "  API Docs : http://localhost:8002/docs"
 echo ""
-echo -e "\033[33mDefault credentials: admin / 1234\033[0m"
+echo -e "\033[33mSign in as admin with MASTER_ADMIN_PASSWORD from backend/.env\033[0m"
 echo ""
 echo "Press Ctrl+C to stop both services."
 

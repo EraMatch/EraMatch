@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../../services/api';
 import { usePositionDetail, usePositionInsights } from '../../../hooks/positions/usePositions';
+import { ErrorState } from '../analytics/states';
 import { useBackgroundTasksPolling } from '../../../hooks/backgroundTasks/useBackgroundTasks';
 import { queryKeys } from '../../../lib/queryKeys';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../../ui/dialog';
@@ -214,15 +215,14 @@ export function PositionDetailView({
   const [skillDistribution, setSkillDistribution] = useState<any[]>([]);
   const [seniorityDistribution, setSeniorityDistribution] = useState<any[]>([]);
   const [universityDistribution, setUniversityDistribution] = useState<any[]>([]);
-  const [availabilityDistribution, setAvailabilityDistribution] = useState<any[]>([]);
-  const [conversion, setConversion] = useState<number>(0);
-  const [qualityScore, setQualityScore] = useState<number>(0);
+  const [conversion, setConversion] = useState<number | null>(null);
+  const [qualityScore, setQualityScore] = useState<number | null>(null);
   const [integrityIssues, setIntegrityIssues] = useState<number>(0);
   const [sourceQuality, setSourceQuality] = useState<any[]>([]);
   const [topCompanies, setTopCompanies] = useState<any[]>([]);
   const queryClient = useQueryClient();
   const { data: detailData, isLoading: detailLoading } = usePositionDetail(positionId);
-  const { data: insightsData, isLoading: insightsLoading } = usePositionInsights(positionId);
+  const { data: insightsData, isLoading: insightsLoading, error: insightsError, refetch: refetchInsights } = usePositionInsights(positionId);
   const isLoading = detailLoading || insightsLoading;
 
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -509,9 +509,8 @@ export function PositionDetailView({
     setSkillDistribution(i.skillDistribution || []);
     setSeniorityDistribution(i.seniorityDistribution || []);
     setUniversityDistribution(i.universityDistribution || []);
-    setAvailabilityDistribution(i.availabilityDistribution || []);
-    setConversion(i.conversion || 0);
-    setQualityScore(i.qualityScore || 0);
+    setConversion(i.conversion ?? null);
+    setQualityScore(i.qualityScore ?? null);
     setIntegrityIssues(i.integrityIssues || 0);
     setSourceQuality(i.sourceQuality || []);
     setTopCompanies(i.topCompanies || []);
@@ -1836,8 +1835,10 @@ export function PositionDetailView({
               </button>
             </div>
 
+            {insightsError && <ErrorState error={insightsError} onRetry={() => refetchInsights()} />}
+
             {/* Top KPI Cards */}
-            <div className="grid grid-cols-3 gap-6 mb-8">
+            <div className={insightsError ? 'hidden' : 'grid grid-cols-3 gap-6 mb-8'}>
               <div className="bg-white rounded-[20px] p-6 shadow-sm border border-slate-100 relative overflow-hidden group hover:shadow-md transition-all">
                 <div className="absolute top-0 right-0 p-6 opacity-20 group-hover:opacity-40 transition-opacity">
                   <Target size={48} className="text-indigo-600" />
@@ -1845,12 +1846,11 @@ export function PositionDetailView({
                 <div className="relative z-10">
                   <p className="font-['Arimo',sans-serif] text-[14px] font-medium text-slate-500 mb-2 mt-1">Conversion Rate</p>
                   <div className="flex items-baseline gap-2">
-                    <h3 className="font-['Arimo',sans-serif] text-[36px] font-bold text-slate-900">{conversion}%</h3>
+                    <h3 className="font-['Arimo',sans-serif] text-[36px] font-bold text-slate-900">{conversion === null ? '--' : `${conversion}%`}</h3>
                   </div>
-                  <div className="mt-4 flex items-center gap-1.5 text-emerald-600 bg-emerald-50 w-fit px-2 py-1 rounded-md">
-                    <TrendingUp size={14} />
-                    <span className="text-[12px] font-semibold text-emerald-700">+2.4% vs avg</span>
-                  </div>
+                  <p className="mt-4 text-[12px] text-slate-500">
+                    {conversion === null ? 'no data yet: no applications' : 'Share of applications placed in a group.'}
+                  </p>
                 </div>
               </div>
 
@@ -1859,14 +1859,13 @@ export function PositionDetailView({
                   <Award size={48} className="text-violet-600" />
                 </div>
                 <div className="relative z-10">
-                  <p className="font-['Arimo',sans-serif] text-[14px] font-medium text-slate-500 mb-2 mt-1">Quality Score</p>
+                  <p className="font-['Arimo',sans-serif] text-[14px] font-medium text-slate-500 mb-2 mt-1">CV Match</p>
                   <div className="flex items-baseline gap-2">
-                    <h3 className="font-['Arimo',sans-serif] text-[36px] font-bold text-slate-900">{qualityScore}<span className="text-[20px] text-slate-400">/10</span></h3>
+                    <h3 className="font-['Arimo',sans-serif] text-[36px] font-bold text-slate-900">{qualityScore ?? '--'}<span className="text-[20px] text-slate-400">/100</span></h3>
                   </div>
-                  <div className="mt-4 flex items-center gap-1.5 text-indigo-600 bg-indigo-50 w-fit px-2 py-1 rounded-md">
-                    <Sparkles size={14} />
-                    <span className="text-[12px] font-semibold text-indigo-700">High potential</span>
-                  </div>
+                  <p className="mt-4 text-[12px] text-slate-500">
+                    {qualityScore === null ? 'no data yet: no CV has been analysed' : 'Mean CV match of all applications.'}
+                  </p>
                 </div>
               </div>
 
@@ -1875,13 +1874,13 @@ export function PositionDetailView({
                   <ShieldCheck size={48} className={integrityIssues > 0 ? "text-amber-500" : "text-emerald-500"} />
                 </div>
                 <div className="relative z-10">
-                  <p className="font-['Arimo',sans-serif] text-[14px] font-medium text-slate-500 mb-2 mt-1">Integrity Flags</p>
+                  <p className="font-['Arimo',sans-serif] text-[14px] font-medium text-slate-500 mb-2 mt-1">Candidates with integrity flags</p>
                   <div className="flex items-baseline gap-2">
                     <h3 className="font-['Arimo',sans-serif] text-[36px] font-bold text-slate-900">{integrityIssues}</h3>
                   </div>
                   <div className={`mt-4 flex items-center gap-1.5 w-fit px-2 py-1 rounded-md ${integrityIssues > 0 ? 'text-amber-700 bg-amber-50' : 'text-emerald-700 bg-emerald-50'}`}>
                     <CheckCircle size={14} />
-                    <span className={`text-[12px] font-semibold ${integrityIssues > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>{integrityIssues > 0 ? 'Review needed' : 'All clear'}</span>
+                    <span className={`text-[12px] font-semibold ${integrityIssues > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>{integrityIssues > 0 ? 'Review needed' : 'None flagged'}</span>
                   </div>
                 </div>
               </div>
@@ -2103,38 +2102,8 @@ export function PositionDetailView({
                 </div>
               </div>
 
-              {/* Availability Distribution */}
-              <div className="bg-white rounded-[20px] p-6 shadow-sm border border-slate-100">
-                <div className="flex items-center gap-2 mb-6">
-                  <div className="w-8 h-8 rounded-lg bg-orange-50 flex items-center justify-center">
-                    <Calendar size={16} className="text-orange-600" />
-                  </div>
-                  <h3 className="font-['Arimo',sans-serif] text-[16px] font-semibold text-slate-900">
-                    Hiring Outlook
-                  </h3>
-                </div>
-                <div className="space-y-4">
-                  {availabilityDistribution.map((item, index) => (
-                    <div key={index} className="group cursor-default">
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className="font-['Arimo',sans-serif] text-[14px] font-medium text-slate-700 group-hover:text-orange-600 transition-colors">
-                          {item.availability}
-                        </span>
-                        <span className="font-['Arimo',sans-serif] text-[13px] font-medium text-slate-500">
-                          {item.percentage}%
-                        </span>
-                      </div>
-                      <div className="w-full h-[8px] bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-gradient-to-r from-orange-400 to-orange-600 rounded-full transition-all duration-700 ease-out group-hover:shadow-[0_0_8px_rgba(249,115,22,0.5)]"
-                          style={{ width: `${item.percentage}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
             </div>
+
 
             {/* Sourcing Intelligence Section - The Surprise Surprise! */}
             <div className="mb-8 overflow-hidden rounded-[24px] border border-indigo-100 bg-gradient-to-br from-indigo-50/10 to-white p-1">

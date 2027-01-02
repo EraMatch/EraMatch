@@ -73,8 +73,9 @@ class TestJwtTokens:
 
     def test_tampered_token_is_rejected(self):
         token = security.create_access_token("user-1")
-        # Flip the final character to invalidate the signature.
-        tampered = token[:-1] + ("a" if token[-1] != "a" else "b")
+        # the last character can hold unused bits, so change the first one of the signature
+        head, signature = token.rsplit(".", 1)
+        tampered = f"{head}.{'a' if signature[0] != 'a' else 'b'}{signature[1:]}"
         assert security.decode_token(tampered) is None
 
     def test_expired_token_is_rejected(self):

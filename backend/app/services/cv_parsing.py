@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.ai_service import ai_service_headers
 from app.models import CVAnalysis, CandidateApplication, CandidateProfile, Position
 
 logger = logging.getLogger(__name__)
@@ -45,13 +46,13 @@ def _build_profile_text(
     return " | ".join(filter(None, parts))
 
 
-def _jina_embed_sync(text: str, ai_service_url: str) -> list[float] | None:
+def _jina_embed_sync(text: str, ai_service_url: str, organization_id=None) -> list[float] | None:
     """Request a Jina embedding from the ai-service (synchronous, safe for Celery workers)."""
     import requests as _req
     try:
         resp = _req.post(
             f"{ai_service_url.rstrip('/')}/llm/embed",
-            headers={"Content-Type": "application/json"},
+            headers=ai_service_headers(organization_id),
             json={"input": [text]},
             timeout=30,
         )
@@ -196,7 +197,7 @@ class CVParsingWorkerService:
                     skills_list, experience_years, work_history_list, education_list
                 )
                 if profile_text:
-                    vec = _jina_embed_sync(profile_text, _settings.AI_SERVICE_URL)
+                    vec = _jina_embed_sync(profile_text, _settings.AI_SERVICE_URL, organization_id)
                     if vec:
                         analysis.profile_embedding = vec
                         # Immediately compute semantic_score using Jina cosine similarity if JD embedding exists

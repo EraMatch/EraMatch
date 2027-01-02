@@ -17,6 +17,7 @@ interface QuestionVariant {
   type: 'mcq' | 'essay' | 'code';
   codeTemplate?: string;
   starterCode?: string;
+  referenceAnswerCode?: string;
   functionName?: string;
   inputFormat?: string;
   outputFormat?: string;
@@ -327,6 +328,22 @@ export function CodeEditor({ variant, onSave, onCancel }: CodeEditorProps) {
                 placeholder={`def solution(nums: list[int]) -> int:\n    # Your code here\n    pass`}
                 rows={8}
                 className="w-full px-4 py-3 rounded-[8px] border border-[#e5e7eb] font-['Arimo',sans-serif] text-[14px] focus:outline-none focus:ring-2 focus:ring-[#6366f1] focus:border-transparent resize-none font-mono bg-[#1e1e1e] text-[#d4d4d4]"
+              />
+            </div>
+
+            {/* Reference Solution */}
+            <div>
+              <label className="block font-['Arimo',sans-serif] text-[14px] text-[#374151] mb-2">
+                Reference Solution
+              </label>
+              <p className="font-['Arimo',sans-serif] text-[13px] text-[#6b7280] mb-2">
+                Never shown to candidates. It must pass the test cases before the question can be approved.
+              </p>
+              <textarea
+                value={questionData.referenceAnswerCode || ''}
+                onChange={(e) => setQuestionData({ ...questionData, referenceAnswerCode: e.target.value })}
+                rows={8}
+                className="w-full px-4 py-3 rounded-[8px] border border-[#e5e7eb] text-[14px] focus:outline-none focus:ring-2 focus:ring-[#6366f1] focus:border-transparent resize-none font-mono bg-[#1e1e1e] text-[#d4d4d4]"
               />
             </div>
 

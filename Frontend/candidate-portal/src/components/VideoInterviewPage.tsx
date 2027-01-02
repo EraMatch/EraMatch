@@ -5,8 +5,8 @@ import { api } from '../services/api';
 import { captureVideoFrameBase64, toWaveformPayload, quantizeWaveform } from '../utils/proctoringPayload';
 import { useExamLockdown } from '../hooks/useExamLockdown';
 import '../styles/VideoInterviewPage.css';
+import { postProctoring } from '@/services/ai-service';
 
-const AI_SERVICE_BASE_URL = (import.meta as any).env?.VITE_AI_SERVICE_URL || 'http://localhost:8001';
 const INTERVIEW_BIOMETRIC_INTERVAL_MS = Number((import.meta as any).env?.VITE_INTERVIEW_BIOMETRIC_INTERVAL_MS || 15000);
 const INTERVIEW_BIOMETRIC_RISK_THRESHOLD = Number((import.meta as any).env?.VITE_INTERVIEW_BIOMETRIC_RISK_THRESHOLD || 0.45);
 const SPEAKER_PROFILE_ID = (import.meta as any).env?.VITE_SPEAKER_PROFILE_ID || 'yousef_said_wavlm';
@@ -25,7 +25,6 @@ type ProctoringSignalResult = {
 interface Question {
     id: string;
     text: string;
-    reference_answer?: string;
 }
 
 interface InterviewConfig {
@@ -87,11 +86,7 @@ export default function VideoInterviewPage() {
         payload: Record<string, unknown>,
     ): Promise<ProctoringSignalResult | null> => {
         try {
-            const response = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/${signal}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
-            });
+            const response = await postProctoring(signal, payload);
             if (!response.ok) {
                 return null;
             }
@@ -309,7 +304,6 @@ export default function VideoInterviewPage() {
                 question_id: question.id,
                 question_text: question.text,
                 video: response.video_blob,
-                reference_answer: question.reference_answer,
             });
 
             setResponses(prev => prev.map((r, i) =>
@@ -408,11 +402,7 @@ export default function VideoInterviewPage() {
             // --- YOLO Environment Detection ---
             if (frameB64) {
                 try {
-                    const envRes = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/environment`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ session_id: sessionId, frame_b64: frameB64 }),
-                    });
+                    const envRes = await postProctoring('environment', { session_id: sessionId, frame_b64: frameB64 });
                     if (envRes.ok) {
                         const envData = await envRes.json();
                         if (envData.risk_score > INTERVIEW_BIOMETRIC_RISK_THRESHOLD) {
@@ -428,11 +418,7 @@ export default function VideoInterviewPage() {
             // --- Unified Frame Analysis ---
             if (frameB64) {
                 try {
-                    const unifiedRes = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/analyze-frame`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ session_id: sessionId, frame_b64: frameB64 }),
-                    });
+                    const unifiedRes = await postProctoring('analyze-frame', { session_id: sessionId, frame_b64: frameB64 });
                     if (unifiedRes.ok) {
                         const unified = await unifiedRes.json();
                         if (unified.violations?.length > 0) {

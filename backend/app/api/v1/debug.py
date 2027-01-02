@@ -1,60 +1,81 @@
 """
 Debug endpoints for developer monitoring.
 
-Provides access to Celery task logs and processing results.
+Only available when DEBUG is on, to organization admins, for their own organization.
 """
 import json
 from pathlib import Path
-from fastapi import APIRouter, HTTPException
+from uuid import UUID
 
-router = APIRouter(prefix="/debug", tags=["Debug"])
+from fastapi import APIRouter, Depends, HTTPException
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.api.deps import AdminUser, DbSession, require_admin
+from app.core.config import settings
+from app.models import InterviewResponse, OngoingInterview
+
+
+def require_debug() -> None:
+    if not settings.DEBUG:
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+router = APIRouter(
+    prefix="/debug",
+    tags=["Debug"],
+    dependencies=[Depends(require_debug), Depends(require_admin)],
+)
 
 DEBUG_LOG_PATH = Path("logs/video_processing_debug.json")
 
 
-@router.get("/video-processing")
-async def get_video_processing_logs(limit: int = 20):
-    """
-    Get recent video processing logs.
-    
-    Shows transcription and evaluation results for developer debugging.
-    """
+def _read_logs() -> list[dict]:
     if not DEBUG_LOG_PATH.exists():
-        return {"logs": [], "message": "No processing logs yet"}
-    
+        return []
     try:
-        logs = json.loads(DEBUG_LOG_PATH.read_text())
-        return {
-            "logs": logs[-limit:],
-            "total": len(logs),
-            "log_path": str(DEBUG_LOG_PATH.absolute()),
-        }
+        return json.loads(DEBUG_LOG_PATH.read_text() or "[]")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error reading logs: {str(e)}")
+
+
+def _response_id(log: dict) -> str:
+    return str(log.get("data", {}).get("response_id") or "")
+
+
+async def _own_response_ids(session: AsyncSession, organization_id: UUID) -> set[str]:
+    result = await session.execute(
+        select(InterviewResponse.response_id)
+        .join(OngoingInterview, InterviewResponse.session_id == OngoingInterview.session_id)
+        .where(OngoingInterview.organization_id == organization_id)
+    )
+    return {str(row) for row in result.scalars().all()}
+
+
+@router.get("/video-processing")
+async def get_video_processing_logs(session: DbSession, current_user: AdminUser, limit: int = 20):
+    """Recent transcription and evaluation logs."""
+    own = await _own_response_ids(session, current_user.organization_id)
+    logs = [log for log in _read_logs() if _response_id(log) in own]
+    return {"logs": logs[-limit:], "total": len(logs)}
 
 
 @router.get("/video-processing/{response_id}")
-async def get_response_logs(response_id: str):
-    """
-    Get processing logs for a specific response.
-    """
-    if not DEBUG_LOG_PATH.exists():
-        return {"logs": [], "message": "No processing logs yet"}
-    
-    try:
-        logs = json.loads(DEBUG_LOG_PATH.read_text())
-        filtered = [log for log in logs if log.get("data", {}).get("response_id") == response_id]
-        return {
-            "response_id": response_id,
-            "logs": filtered,
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error reading logs: {str(e)}")
+async def get_response_logs(response_id: str, session: DbSession, current_user: AdminUser):
+    """Processing logs for one response."""
+    if response_id not in await _own_response_ids(session, current_user.organization_id):
+        raise HTTPException(status_code=404, detail="Response not found")
+    return {
+        "response_id": response_id,
+        "logs": [log for log in _read_logs() if _response_id(log) == response_id],
+    }
 
 
 @router.delete("/video-processing")
-async def clear_logs():
-    """Clear all processing logs."""
+async def clear_logs(session: DbSession, current_user: AdminUser):
+    """Clear this organization's processing logs."""
+    own = await _own_response_ids(session, current_user.organization_id)
     if DEBUG_LOG_PATH.exists():
-        DEBUG_LOG_PATH.write_text("[]")
+        kept = [log for log in _read_logs() if _response_id(log) not in own]
+        DEBUG_LOG_PATH.write_text(json.dumps(kept))
     return {"message": "Logs cleared"}

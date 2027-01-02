@@ -18,8 +18,12 @@ from pathlib import Path
 import psycopg2
 import requests
 
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
+from app.models import GitHubAnalysisJob
+from app.services.grading.engine import MAX_CHECKS
 from worker.celery_app import celery_app
+from worker.jobs import run_once
 
 logger = logging.getLogger(__name__)
 
@@ -70,17 +74,14 @@ def _derive_yes_no_checks(payload: dict) -> list[dict]:
     for piece in [p.strip(" -:;,.") for p in seed_text.replace("\r", "\n").split("\n") if p.strip()]:
         if len(piece) < 8:
             continue
-        if len(candidates) >= 10:
+        if len(candidates) >= MAX_CHECKS:
             break
         normalized = piece[0].lower() + piece[1:] if len(piece) > 1 else piece.lower()
         candidates.append(f"Does the answer {normalized}?")
 
-    while len(candidates) < 10:
-        candidates.append(f"Does the answer satisfy rubric criterion {len(candidates) + 1}?")
-
     return [
-        {"id": idx + 1, "check": check, "weight": 0.10}
-        for idx, check in enumerate(candidates[:10])
+        {"id": idx, "check": check, "weight": round(1 / len(candidates), 3)}
+        for idx, check in enumerate(candidates, 1)
     ]
 
 
@@ -246,6 +247,7 @@ def _update_cv_analysis_profile(conn, candidate_id: str, org_id: str, payload: d
 
 
 @celery_app.task(bind=True, max_retries=2, default_retry_delay=10, name="github_analysis.run")
+@run_once(GitHubAnalysisJob)
 def run_github_analysis(
     self,
     job_id: str,
@@ -279,6 +281,7 @@ def run_github_analysis(
         log_debug("github_analysis_request_started", {"job_id": job_id, "candidate_id": candidate_id, "github_url": github_url})
         resp = requests.post(
             f"{AI_SERVICE_URL}/github-analysis/analyze",
+            headers=ai_service_headers(org_id),
             json={
                 "github_url": github_url,
                 "jd_text": jd_text,

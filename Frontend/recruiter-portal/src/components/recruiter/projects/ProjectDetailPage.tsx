@@ -77,7 +77,7 @@ export function ProjectDetailPage({ projectTitle, onBack }: ProjectDetailPagePro
       </div>
 
       {/* Stats Cards */}
-      <div className="grid grid-cols-4 gap-6 mb-8">
+      <div className="grid grid-cols-1 gap-6 mb-8">
         <Card className="p-6 bg-white rounded-2xl shadow-sm">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-xl bg-indigo-100 flex items-center justify-center">
@@ -90,41 +90,6 @@ export function ProjectDetailPage({ projectTitle, onBack }: ProjectDetailPagePro
           </div>
         </Card>
 
-        <Card className="p-6 bg-white rounded-2xl shadow-sm">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-emerald-100 flex items-center justify-center">
-              <CheckCircle2 size={24} className="text-emerald-600" />
-            </div>
-            <div>
-              <div className="text-2xl text-gray-900">{Math.floor(project.applicantsCount * 0.2)}</div>
-              <div className="text-sm text-gray-500">Shortlisted</div>
-            </div>
-          </div>
-        </Card>
-
-        <Card className="p-6 bg-white rounded-2xl shadow-sm">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-amber-100 flex items-center justify-center">
-              <Clock size={24} className="text-amber-600" />
-            </div>
-            <div>
-              <div className="text-2xl text-gray-900">{Math.floor(project.applicantsCount * 0.4)}</div>
-              <div className="text-sm text-gray-500">In Progress</div>
-            </div>
-          </div>
-        </Card>
-
-        <Card className="p-6 bg-white rounded-2xl shadow-sm">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-red-100 flex items-center justify-center">
-              <AlertCircle size={24} className="text-red-600" />
-            </div>
-            <div>
-              <div className="text-2xl text-gray-900">{Math.floor(project.applicantsCount * 0.05)}</div>
-              <div className="text-sm text-gray-500">Needs Review</div>
-            </div>
-          </div>
-        </Card>
       </div>
 
       {/* Content Section */}

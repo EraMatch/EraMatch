@@ -1,4 +1,4 @@
-import { CheckCircle2, AlertCircle, Lock, TrendingUp, Users, Target } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Lock, Users, Target } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../../ui/dialog';
 import { Button } from '../../ui/button';
 import { Textarea } from '../../ui/textarea';
@@ -14,7 +14,6 @@ interface CompleteProjectModalProps {
     filledPositions: number;
     cancelledPositions: number;
     totalCandidates: number;
-    selectedCandidates: number;
   };
 }
 
@@ -132,26 +131,6 @@ export function CompleteProjectModal({
               </div>
               <p className="font-['Arimo',sans-serif] text-[20px] font-semibold text-black">
                 {projectStats.totalCandidates}
-              </p>
-              <div className="pl-[22px]">
-                <span className="font-['Arimo',sans-serif] text-[11px] text-emerald-700">
-                  {projectStats.selectedCandidates} selected
-                </span>
-              </div>
-            </div>
-
-            {/* Success Rate */}
-            <div className="space-y-[6px]">
-              <div className="flex items-center gap-[8px]">
-                <TrendingUp size={14} className="text-[#10b981]" />
-                <span className="font-['Arimo',sans-serif] text-[12px] text-[#9ca3af]">
-                  Success Rate
-                </span>
-              </div>
-              <p className="font-['Arimo',sans-serif] text-[20px] font-semibold text-black">
-                {projectStats.totalCandidates > 0 
-                  ? ((projectStats.selectedCandidates / projectStats.totalCandidates) * 100).toFixed(1)
-                  : 0}%
               </p>
             </div>
 

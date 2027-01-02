@@ -5,10 +5,12 @@ import { Label } from '../ui/label';
 import { Switch } from '../ui/switch';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '../ui/dialog';
 import { Bell, Mail, Lock, User, Globe, Loader2, Check, CreditCard, Calendar, Users, Zap, ArrowRight } from 'lucide-react';
+import { TechnicalAdminGrants } from './TechnicalAdminGrants';
 import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { authService } from '../../services/auth.service';
 import { Logo } from '../common/Logo';
+import { RetentionSettings } from './RetentionSettings';
 import LoadingSpinner from '../common/LoadingSpinner';
 import { useAdminSettings, useAdminSubscription, useAdminPaymentMethod } from '../../hooks/admin/useAdminDashboard';
 import { useUpdateAdminProfile, useUpdateOrganization, useUpdatePreferences, useUpgradeSubscription, useAddPaymentMethod } from '../../hooks/admin/useAdminMutations';
@@ -18,7 +20,7 @@ interface AdminSettingsProps {
 }
 
 export function AdminSettings({ onSignOut }: AdminSettingsProps) {
-  const [activeTab, setActiveTab] = useState<'profile' | 'organization' | 'notifications' | 'security' | 'subscription' | 'workflow'>('profile');
+  const [activeTab, setActiveTab] = useState<'profile' | 'organization' | 'notifications' | 'security' | 'subscription' | 'workflow' | 'retention'>('profile');
 
   // TanStack Query hooks
   const { data: settingsData, isLoading: settingsLoading } = useAdminSettings();
@@ -288,10 +290,12 @@ export function AdminSettings({ onSignOut }: AdminSettingsProps) {
           <TabButton id="security" label="Security" icon={Lock} />
           <TabButton id="workflow" label="Workflow" icon={Zap} />
           <TabButton id="subscription" label="Subscription" icon={CreditCard} />
+          <TabButton id="retention" label="Data retention" icon={Calendar} />
         </div>
 
         {/* Tab Content */}
         <div className="space-y-6">
+          {activeTab === 'retention' && <RetentionSettings />}
           {activeTab === 'profile' && (
             <Card className="p-6">
               <div className="flex items-center gap-3 mb-6">
@@ -618,6 +622,8 @@ export function AdminSettings({ onSignOut }: AdminSettingsProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <TechnicalAdminGrants />
     </div>
   );
 }

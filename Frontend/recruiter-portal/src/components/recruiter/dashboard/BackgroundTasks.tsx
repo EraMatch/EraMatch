@@ -50,6 +50,7 @@ interface TaskRecord {
     candidates_processed?: number | null;
     candidates_skipped?: number | null;
     zero_reason?: string | null;
+    error_message?: string | null;
 }
 
 interface LogEntry {
@@ -909,6 +910,7 @@ export function BackgroundTasks() {
                                         </td>
                                         <td className="px-6 py-4 text-[14px] text-card-foreground">
                                             {columns.renderSubject(task)}
+                                            {task.error_message && <div className="mt-1 text-[11px] text-destructive">{task.error_message}</div>}
                                         </td>
                                         <td className="px-6 py-4 text-[13px] text-muted-foreground">{formatTime(task.timestamp)}</td>
                                         <td className="px-6 py-4 text-right">

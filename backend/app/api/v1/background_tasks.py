@@ -8,10 +8,14 @@ from uuid import UUID
 from datetime import datetime, timedelta, timezone
 from statistics import mean
 
-from app.api.deps import get_db, get_current_user
+from app.api.deps import get_db, get_current_user, require_recruiter, RecruiterUser, DbSession
 from app.models import InterviewResponse, OngoingInterview, CandidateApplication, CandidateProfile, QuestionImportJob, GitHubAnalysisJob, QAGProcessingJob, CVIngestionJob, Position, CVAnalysis, OngoingAssessment, CandidateAnswer
 
-router = APIRouter(prefix="/background-tasks", tags=["Background Tasks"])
+router = APIRouter(
+    prefix="/background-tasks",
+    tags=["Background Tasks"],
+    dependencies=[Depends(require_recruiter)],
+)
 
 DEBUG_LOG_PATH = Path("logs/video_processing_debug.json")
 GITHUB_DEBUG_LOG_PATH = Path("logs/github_analysis_debug.json")
@@ -317,6 +321,7 @@ async def get_background_tasks(
                 "total_approved": None,
                 "candidates_processed": processed,
                 "candidates_skipped": skipped,
+                "error_message": job.error_message,
                 # Scoring progress fields — used by the position page banner
                 "position_id": pos_id,
                 "total_candidate_count": scoring.get("total_candidate_count"),
@@ -569,11 +574,30 @@ async def get_background_task_slo_health(
     }
 
 
+async def _require_own_task(db: AsyncSession, task_id: UUID, organization_id: UUID) -> None:
+    for model in (GitHubAnalysisJob, QuestionImportJob, QAGProcessingJob, CVIngestionJob):
+        job = await db.get(model, task_id)
+        if job and job.organization_id == organization_id:
+            return
+    video = await db.execute(
+        select(InterviewResponse.response_id)
+        .join(OngoingInterview, InterviewResponse.session_id == OngoingInterview.session_id)
+        .where(
+            InterviewResponse.response_id == task_id,
+            OngoingInterview.organization_id == organization_id,
+        )
+    )
+    if video.first() is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+
 @router.get("/{task_id}/logs")
-async def get_task_logs(task_id: str, current_user = Depends(get_current_user)):
+async def get_task_logs(task_id: UUID, current_user: RecruiterUser, db: DbSession):
     """
     Get detailed logs for a specific background task.
     """
+    await _require_own_task(db, task_id, current_user.organization_id)
+    task_id = str(task_id)
     try:
         task_logs = []
 
@@ -664,11 +688,6 @@ async def delete_background_task(
         )
     )
     video_task = result.scalar_one_or_none()
-
-    # Fallback for legacy/orphan rows where join chain no longer resolves.
-    # This keeps delete functional for rows already visible in the task list.
-    if not video_task:
-        video_task = await db.get(InterviewResponse, task_id)
 
     if not video_task:
         raise HTTPException(status_code=404, detail="Task not found")

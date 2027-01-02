@@ -4,6 +4,7 @@ import { Card } from './ui/card';
 import { AlertCircle, Camera, CheckCircle2, Loader2, Mic, Monitor, Play, Settings, Sparkles, Video } from 'lucide-react';
 import logo from '../imports/image-eramatch.png';
 import { AssessmentSession } from './AssessmentSession';
+import { postProctoring } from '@/services/ai-service';
 
 interface TechnicalAssessmentFlowProps {
   onSignOut: () => void;
@@ -162,13 +163,8 @@ export function TechnicalAssessmentFlow({ onSignOut, onCompletion }: TechnicalAs
     // Extract face embedding from the captured photo and store it so
     // AssessmentSession can send it with every /proctoring/analyze-frame call.
     try {
-      const AI_SERVICE_URL = (import.meta as any).env?.VITE_AI_SERVICE_URL || 'http://localhost:8001';
       const frame_b64 = dataUrl.split(',')[1];
-      const res = await fetch(`${AI_SERVICE_URL}/proctoring/extract-face-encoding`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ frame_b64, session_id: null }),
-      });
+      const res = await postProctoring('extract-face-encoding', { frame_b64, session_id: null });
       if (res.ok) {
         const { encoding } = await res.json();
         if (Array.isArray(encoding) && encoding.length > 0) {

@@ -1,4 +1,5 @@
-import { ChevronLeft, Plus, Pencil, Sparkles, BarChart3, Users, CheckCircle, TrendingUp, Calendar, Award, Target, Briefcase, Archive, XCircle, CheckCircle2, Loader2, Lock } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ChevronLeft, Plus, Pencil, BarChart3, Users, TrendingUp, Briefcase, Archive, XCircle, CheckCircle2, Lock } from 'lucide-react';
 import { Button } from '../../ui/button';
 import LoadingSpinner from '../../common/LoadingSpinner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../../ui/dialog';
@@ -589,29 +590,10 @@ export function ProjectDetailView({ projectId, projectDescription, projectStatus
             const openPositions = positions.filter(p => p.isOpen).length;
             const closedPositions = positions.filter(p => !p.isOpen).length;
 
-            // Mock analytics data - in real app this would come from API
-            const totalAssessmentsPassed = Math.floor(totalApplicants * 0.35);
-            const totalAiInterviewsPassed = Math.floor(totalApplicants * 0.22);
-            const totalLiveInterviewsPassed = Math.floor(totalApplicants * 0.12);
-            const totalSelected = Math.floor(totalApplicants * 0.05);
-
-            const conversionRateAssessment = totalApplicants > 0
-              ? ((totalAssessmentsPassed / totalApplicants) * 100).toFixed(1)
-              : '0';
-            const conversionRateAiInterview = totalAssessmentsPassed > 0
-              ? ((totalAiInterviewsPassed / totalAssessmentsPassed) * 100).toFixed(1)
-              : '0';
-            const conversionRateLiveInterview = totalAiInterviewsPassed > 0
-              ? ((totalLiveInterviewsPassed / totalAiInterviewsPassed) * 100).toFixed(1)
-              : '0';
-            const overallSuccessRate = totalApplicants > 0
-              ? ((totalSelected / totalApplicants) * 100).toFixed(1)
-              : '0';
-
             return (
               <div>
                 {/* Overview Cards */}
-                <div className="grid grid-cols-4 gap-[16px] mb-[24px]">
+                <div className="grid grid-cols-3 gap-[16px] mb-[24px]">
                   <Card className="p-[20px] rounded-[10px] shadow-sm bg-white">
                     <div className="flex items-center gap-[12px] mb-[12px]">
                       <div className="w-[40px] h-[40px] rounded-[8px] bg-indigo-50 flex items-center justify-center">
@@ -649,21 +631,6 @@ export function ProjectDetailView({ projectId, projectDescription, projectStatus
                     </p>
                   </Card>
 
-                  <Card className="p-[20px] rounded-[10px] shadow-sm bg-white">
-                    <div className="flex items-center gap-[12px]">
-                      <div className="w-[40px] h-[40px] rounded-[8px] bg-emerald-50 flex items-center justify-center">
-                        <Target size={20} className="text-emerald-600" />
-                      </div>
-                      <div>
-                        <p className="text-[#9ca3af] text-[11px] font-['Arimo',sans-serif]">Selected</p>
-                        <p className="text-[24px] font-semibold text-black font-['Arimo',sans-serif]">{totalSelected}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-[6px] text-[11px] pt-[12px] border-t border-[#f3f4f6] mt-[12px] font-['Arimo',sans-serif]">
-                      <span className="text-emerald-600 font-semibold">{overallSuccessRate}%</span>
-                      <span className="text-[#9ca3af]">Success rate</span>
-                    </div>
-                  </Card>
 
                   <Card className="p-[20px] rounded-[10px] shadow-sm bg-white">
                     <div className="flex items-center gap-[12px]">
@@ -684,86 +651,14 @@ export function ProjectDetailView({ projectId, projectDescription, projectStatus
                 </div>
 
                 <div className="grid grid-cols-2 gap-[16px] mb-[24px]">
-                  {/* Recruitment Funnel */}
                   <Card className="p-[24px] rounded-[10px] shadow-sm bg-white">
                     <h3 className="text-black text-[16px] mb-[8px] font-['Arimo',sans-serif]">Recruitment Funnel</h3>
-                    <p className="text-[#9ca3af] text-[13px] mb-[24px] font-['Arimo',sans-serif]">Candidate progression through filtration stages</p>
-
-                    <div className="space-y-[16px]">
-                      <div>
-                        <div className="flex items-center justify-between mb-[8px]">
-                          <div className="flex items-center gap-[8px]">
-                            <Users size={16} className="text-gray-600" />
-                            <span className="text-[13px] text-black font-['Arimo',sans-serif]">Total Applicants</span>
-                          </div>
-                          <span className="text-[13px] font-semibold text-black font-['Arimo',sans-serif]">{totalApplicants}</span>
-                        </div>
-                        <div className="h-[10px] bg-gray-200 rounded-full overflow-hidden">
-                          <div className="h-full bg-indigo-500" style={{ width: '100%' }}></div>
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between mb-[8px]">
-                          <div className="flex items-center gap-[8px]">
-                            <CheckCircle size={16} className="text-emerald-600" />
-                            <span className="text-[13px] text-black font-['Arimo',sans-serif]">Passed Assessment</span>
-                          </div>
-                          <div className="flex items-center gap-[6px]">
-                            <span className="text-[13px] font-semibold text-black font-['Arimo',sans-serif]">{totalAssessmentsPassed}</span>
-                            <span className="text-[11px] text-emerald-600 font-['Arimo',sans-serif]">({conversionRateAssessment}%)</span>
-                          </div>
-                        </div>
-                        <div className="h-[10px] bg-gray-200 rounded-full overflow-hidden">
-                          <div className="h-full bg-emerald-500" style={{ width: `${conversionRateAssessment}%` }}></div>
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between mb-[8px]">
-                          <div className="flex items-center gap-[8px]">
-                            <TrendingUp size={16} className="text-blue-600" />
-                            <span className="text-[13px] text-black font-['Arimo',sans-serif]">Passed AI Interview</span>
-                          </div>
-                          <div className="flex items-center gap-[6px]">
-                            <span className="text-[13px] font-semibold text-black font-['Arimo',sans-serif]">{totalAiInterviewsPassed}</span>
-                            <span className="text-[11px] text-blue-600 font-['Arimo',sans-serif]">({conversionRateAiInterview}%)</span>
-                          </div>
-                        </div>
-                        <div className="h-[10px] bg-gray-200 rounded-full overflow-hidden">
-                          <div className="h-full bg-blue-500" style={{ width: `${conversionRateAiInterview}%` }}></div>
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between mb-[8px]">
-                          <div className="flex items-center gap-[8px]">
-                            <Calendar size={16} className="text-purple-600" />
-                            <span className="text-[13px] text-black font-['Arimo',sans-serif]">Completed Live Interview</span>
-                          </div>
-                          <div className="flex items-center gap-[6px]">
-                            <span className="text-[13px] font-semibold text-black font-['Arimo',sans-serif]">{totalLiveInterviewsPassed}</span>
-                            <span className="text-[11px] text-purple-600 font-['Arimo',sans-serif]">({conversionRateLiveInterview}%)</span>
-                          </div>
-                        </div>
-                        <div className="h-[10px] bg-gray-200 rounded-full overflow-hidden">
-                          <div className="h-full bg-purple-500" style={{ width: `${conversionRateLiveInterview}%` }}></div>
-                        </div>
-                      </div>
-
-                      <div className="pt-[16px] border-t border-[#f3f4f6]">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-[8px]">
-                            <Award size={16} className="text-amber-600" />
-                            <span className="text-[13px] text-black font-medium font-['Arimo',sans-serif]">Final Selection</span>
-                          </div>
-                          <div className="flex items-center gap-[6px]">
-                            <span className="text-[13px] font-semibold text-black font-['Arimo',sans-serif]">{totalSelected}</span>
-                            <span className="text-[11px] text-amber-600 font-['Arimo',sans-serif]">({overallSuccessRate}%)</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                    <p className="text-[#6b7280] text-[13px] mb-[16px] font-['Arimo',sans-serif]">
+                      The funnel is counted per position, with the people behind each step.
+                    </p>
+                    <Link to="/recruiter/analytics?view=position" className="text-[13px] text-indigo-700 hover:underline">
+                      Open position analytics
+                    </Link>
                   </Card>
 
                   {/* Position Breakdown */}
@@ -912,8 +807,7 @@ export function ProjectDetailView({ projectId, projectDescription, projectStatus
           totalPositions: positions.length,
           filledPositions: positions.filter(p => p.closureStatus === 'Filled').length,
           cancelledPositions: positions.filter(p => p.closureStatus === 'Cancelled').length,
-          totalCandidates: positions.reduce((sum, p) => sum + p.applicants, 0),
-          selectedCandidates: Math.floor(positions.reduce((sum, p) => sum + p.applicants, 0) * 0.05) // Mock data - 5% selection rate
+          totalCandidates: positions.reduce((sum, p) => sum + p.applicants, 0)
         }}
       />
 

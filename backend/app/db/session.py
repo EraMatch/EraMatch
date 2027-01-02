@@ -1,14 +1,13 @@
 """
-Database session configuration for Supabase PostgreSQL.
+Database session configuration for PostgreSQL.
 """
 
 from collections.abc import AsyncGenerator
 
-from sqlmodel import SQLModel, create_engine, Session
+from sqlmodel import create_engine, Session
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy import text
 
 from app.core.config import settings
 
@@ -71,99 +70,8 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def init_db() -> None:
-    """Initialize database tables with safety against locking contention."""
-    # 1. Create tables defined in SQLModel (metadata)
-    # We do this in a separate block to avoid holding locks during subsequent checks
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+    """Refuse to start when the database does not match this version of the code."""
+    from app.db.migrations import ensure_up_to_date
 
-    # 2. Add missing columns with short lock timeouts to avoid blocking the whole app
     async with engine.connect() as conn:
-        await conn.execute(text("SET lock_timeout = '2s'"))
-
-        # Check and add 'github_profile' to 'cv_analysis'
-        res = await conn.execute(
-            text("SELECT column_name FROM information_schema.columns WHERE table_name='cv_analysis' AND column_name='github_profile'")
-        )
-        if not res.fetchone():
-            try:
-                await conn.execute(text("ALTER TABLE cv_analysis ADD COLUMN github_profile JSONB"))
-                await conn.commit()
-            except Exception:
-                pass
-
-        # Check and add 'jd_hdeval_qag' to 'positions'
-        res = await conn.execute(
-            text("SELECT column_name FROM information_schema.columns WHERE table_name='positions' AND column_name='jd_hdeval_qag'")
-        )
-        if not res.fetchone():
-            try:
-                await conn.execute(text("ALTER TABLE positions ADD COLUMN jd_hdeval_qag JSONB"))
-                await conn.commit()
-            except Exception:
-                pass
-
-        # Backfill NULL usernames so existing candidates can still log in after
-        # the switch from email-based to username-based login.
-        try:
-            await conn.execute(text("""
-                UPDATE candidate_profiles
-                SET username = LOWER(SUBSTRING(MD5(RANDOM()::TEXT), 1, 10))
-                WHERE username IS NULL
-            """))
-            await conn.commit()
-        except Exception:
-            pass
-
-        # profile_embedding for semantic candidate search (Jina embeddings)
-        res = await conn.execute(
-            text("SELECT column_name FROM information_schema.columns WHERE table_name='cv_analysis' AND column_name='profile_embedding'")
-        )
-        if not res.fetchone():
-            try:
-                await conn.execute(text("ALTER TABLE cv_analysis ADD COLUMN profile_embedding JSONB"))
-                await conn.commit()
-            except Exception:
-                pass
-
-        # jd_embedding for JD-candidate embedding similarity scoring
-        res = await conn.execute(
-            text("SELECT column_name FROM information_schema.columns WHERE table_name='positions' AND column_name='jd_embedding'")
-        )
-        if not res.fetchone():
-            try:
-                await conn.execute(text("ALTER TABLE positions ADD COLUMN jd_embedding JSONB"))
-                await conn.commit()
-            except Exception:
-                pass
-
-        # All columns added to pre-existing tables in this PR
-        for table, col, col_type in [
-            # LiV2 columns (table may predate these columns)
-            ("li_v2_rubrics", "updated_at", "TIMESTAMP"),
-            ("li_v2_rubrics", "created_by_user_id", "UUID"),
-            ("li_v2_banks", "updated_at", "TIMESTAMP"),
-            ("li_v2_banks", "created_by_user_id", "UUID"),
-            ("li_v2_evaluations", "judge_model", "VARCHAR(100)"),
-            # Core table columns added in LiV2 PR
-            ("projects", "created_by_user_id", "UUID"),
-            ("candidate_groups", "created_by_user_id", "UUID"),
-            ("question_bank", "created_by_user_id", "UUID"),
-            ("assessments", "created_by_user_id", "UUID"),
-            ("candidate_answers", "assignment_id", "UUID"),
-            ("ai_interview_configs", "created_by_user_id", "UUID"),
-            # Behavioral assessment (trial_c) — separate from emotion_analysis.
-            ("interview_responses", "behavioral_analysis", "JSONB"),
-        ]:
-            res = await conn.execute(
-                text(
-                    f"SELECT column_name FROM information_schema.columns "
-                    f"WHERE table_name='{table}' AND column_name='{col}'"
-                )
-            )
-            if not res.fetchone():
-                try:
-                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}"))
-                    await conn.commit()
-                except Exception:
-                    pass
+        await conn.run_sync(ensure_up_to_date)

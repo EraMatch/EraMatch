@@ -51,11 +51,11 @@ class ProjectListResponse(BaseModel):
     positionsCount: int = Field(default=0)
     applicantsCount: int = Field(default=0)
     subGroupsCount: int = Field(default=0)
-    avgTimeToFill: float = Field(default=0.0, serialization_alias="avgTimeToFill")
+    avgTimeToFill: float | None = Field(default=None, serialization_alias="avgTimeToFill")
     
     # New Dynamic Metrics
-    conversion_rate: float = Field(default=0.0, serialization_alias="conversionRate")
-    quality_score: float = Field(default=0.0, serialization_alias="qualityScore")
+    conversion_rate: float | None = Field(default=None, serialization_alias="conversionRate")
+    quality_score: float | None = Field(default=None, serialization_alias="qualityScore")
     stage_timing: list[dict] = Field(default_factory=list, serialization_alias="stageTiming")
     
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
@@ -90,6 +90,12 @@ class PositionUpdate(BaseModel):
     work_type: str | None = None
     salary_min: float | None = None
     salary_max: float | None = None
+    employment_type: str | None = None
+    location_type: str | None = None
+    location_data: dict | None = None
+    years_of_experience: int | None = None
+    education_level: str | None = None
+    benefits: list[str] | None = None
     status: str | None = None
 
 
@@ -257,11 +263,11 @@ class ProjectSummaryResponse(BaseModel):
     openPositions: int
     totalApplicants: int
     subGroups: int
-    avgTimeToFill: float
+    avgTimeToFill: float | None = None
 
 class InsightScores(BaseModel):
-    assessment: float
-    interview: float
+    assessment: float | None = None
+    interview: float | None = None
 
 class SourceQualityItem(BaseModel):
     source: str
@@ -296,14 +302,9 @@ class UniversityDistributionItem(BaseModel):
     count: int
     percentage: float = 0.0
 
-class AvailabilityDistributionItem(BaseModel):
-    availability: str
-    count: int
-    percentage: float = 0.0
-
 class PositionInsightsResponse(BaseModel):
-    conversion: float
-    qualityScore: float
+    conversion: float | None = None
+    qualityScore: float | None = None
     scores: InsightScores
     integrityIssues: int
     fittingData: list[DistributionItem] = []
@@ -311,30 +312,23 @@ class PositionInsightsResponse(BaseModel):
     skillDistribution: list[SkillDistributionItem] = []
     seniorityDistribution: list[SeniorityDistributionItem] = []
     universityDistribution: list[UniversityDistributionItem] = []
-    availabilityDistribution: list[AvailabilityDistributionItem] = []
     sourceQuality: list[SourceQualityItem] = []
     topCompanies: list[CompanyPipelineItem] = []
 
 
 class GroupAnalysisResponse(BaseModel):
-    matchAccuracy: float
+    cvMatch: float | None = None
     totalCandidates: int
     activePhases: int
-    integrityScore: float
+    flaggedCandidates: int
 
 class TechStats(BaseModel):
-    avgScore: float
-    passRate: float
+    avgScore: float | None = None
+    passRate: float | None = None
     completed: int = 0
 
-class AIStats(BaseModel):
-    avgScore: float
-    avgConfidence: float = 0.0
-    sentimentPositive: int = 0
-    sentimentNeutral: int = 0
-    sentimentNegative: int = 0
-    completed: int = 0
-    passRate: float = 0.0
+class AIStats(TechStats):
+    pass
 
 class TechnicalAIResponse(BaseModel):
     tech: TechStats

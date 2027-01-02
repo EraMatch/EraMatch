@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronLeft, Play, Edit, Download, Users, TrendingUp, Sparkles, Calendar, Send, CheckCircle, XCircle, Clock, Eye, Trash2, UserPlus, UserMinus, Activity, MoreVertical, Flag, Filter, X, ChevronDown, Plus, UserCog, Shield, Lock, MessageSquare, FileText, CheckSquare, Ban, Archive, AlertTriangle, BarChart3, Target, Video, Loader2, RotateCcw, Mic, Sliders, Settings } from 'lucide-react';
+import { ChevronLeft, Play, Edit, Download, Users, TrendingUp, Sparkles, Calendar, Send, CheckCircle, XCircle, Clock, Eye, Trash2, UserPlus, UserMinus, Activity, MoreVertical, Flag, Filter, X, ChevronDown, Plus, UserCog, Shield, Lock, MessageSquare, FileText, CheckSquare, Archive, AlertTriangle, BarChart3, Target, Video, Loader2, Mic, Sliders, Settings } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { SuspectReviewPage } from '../candidates/SuspectReviewPage';
 import { CreateAdvancedAssessment } from '../assessments/CreateAdvancedAssessment';
@@ -23,6 +23,11 @@ import { LiveInterviewResults } from '../live-interview-v2/LiveInterviewResults'
 import { ActivityLogPanel } from './ActivityLogPanel';
 import { ReviewMode } from './review/ReviewMode';
 import { ScheduleInterviewModal } from './ScheduleInterviewModal';
+import { stageScore } from './results/recruiterMath';
+import { saveGroupAssessment } from './results/saveAssessment';
+import { GradingChecks, MissingChecksWarning, hasChecks } from './results/GradingChecks';
+import { resultStage } from './results/queueRules';
+import { Dialog, DialogContent, DialogTitle } from '../../ui/dialog';
 import { api } from '../../../services/api';
 import { useEffect } from 'react';
 import LoadingSpinner from '../../common/LoadingSpinner';
@@ -263,6 +268,7 @@ export function EnhancedGroupOverviewV2({
 
   // NEW: Modal states for results and monitoring
   const [showStartStageModal, setShowStartStageModal] = useState(false);
+  const [showGradingChecks, setShowGradingChecks] = useState(false);
   const [showStageResults, setShowStageResults] = useState(false);
   const [showModuleMonitoring, setShowModuleMonitoring] = useState<'assessment' | 'ai-interview' | null>(null);
 
@@ -296,7 +302,6 @@ export function EnhancedGroupOverviewV2({
   const closeStageMutation = useCloseStage();
   const sendOffersMutation = useSendOffers();
   const bulkProgressMutation = useBulkProgressCandidates();
-  const resetStagesMutation = useResetStages();
 
   // Sync data from query into local state
   useEffect(() => {
@@ -413,7 +418,7 @@ export function EnhancedGroupOverviewV2({
           applicationId: c.application_id,
           name: c.name,
           email: c.email,
-          phone: c.phone || `+1-555-${String(c.candidate_id).slice(-4)}`,
+          phone: c.phone || '',
           avatar: c.name.split(' ').map((n: string) => n[0]).join(''),
           assessment: c.assessment?.status === 'completed' && c.assessment?.passed === false ? 'failed' : (c.assessment?.status as any) || 'not-started',
           aiInterview: c.ai_interview?.status === 'completed' && c.ai_interview?.passed === false ? 'failed' : (c.ai_interview?.status as any) || 'not-started',
@@ -597,9 +602,9 @@ export function EnhancedGroupOverviewV2({
         });
         queryClient.invalidateQueries({ queryKey: queryKeys.groups.detail(groupId) });
       }
-    } catch (error) {
-      console.error('Failed to send offers via backend:', error);
-      // Continue to update local state even if backend fails — offers UI should still reflect
+    } catch (error: any) {
+      showToast(error?.message || 'Failed to send offers');
+      return;
     }
 
     const updatedCandidates = candidateStatuses.map(candidate => {
@@ -757,21 +762,6 @@ export function EnhancedGroupOverviewV2({
     setSelectedCandidates([]);
   };
 
-  const handleMarkCandidateState = (candidateId: number, state: 'rejected' | 'on-hold' | 'archived') => {
-    const updatedCandidates = candidateStatuses.map(c =>
-      c.id === candidateId ? { ...c, progressionState: state } : c
-    );
-    setCandidateStatuses(updatedCandidates);
-    showToast(`Candidate marked as ${state}`);
-    addActivityLog({
-      type: 'candidate-progressed',
-      actor: assignedRecruiter,
-      actorRole: 'hr',
-      description: `Marked candidate as ${state}`,
-      metadata: { candidateId, state }
-    });
-  };
-
   const handleSaveCriteria = () => {
     setShowCriteriaEditor(false);
     showToast('Technical acceptance criteria updated');
@@ -852,88 +842,16 @@ export function EnhancedGroupOverviewV2({
 
   const handleSaveAssessment = async (assessment: any) => {
     try {
-      const existingAssessmentId = assessment.id && !assessment.id.toString().startsWith('assessment-')
-        ? assessment.id
-        : groupAssessments.find((item) => item?.id && !item.id.toString().startsWith('assessment-'))?.id;
-
-      showToast(existingAssessmentId ? 'Updating assessment...' : 'Saving assessment...');
-
-      const payload = {
-        position_id: positionId, // From component state fetched on mount
-        group_id: groupId,
-        title: assessment.config.title,
-        description: assessment.config.description,
-        duration_minutes: assessment.config.duration,
-        passing_score: assessment.config.passingScore,
-        difficulty_level: assessment.config.difficulty,
-        randomizeQuestions: assessment.config.randomizeQuestions,
-        proctoring: assessment.config.proctoring,
-        showResults: assessment.config.showResults,
-        allowReview: assessment.config.allowReview,
-        sections: assessment.sections
-      };
-
-      if (existingAssessmentId) {
-        await api.recruiter.updateAssessment(existingAssessmentId, payload);
-        const updatedAssessments = groupAssessments.map((item) =>
-          item.id === existingAssessmentId ? { ...assessment, id: existingAssessmentId, status: item.status || 'draft' } : item
-        );
-        setGroupAssessments(updatedAssessments);
-        showToast(`Assessment "${assessment.config.title}" updated successfully!`);
-      } else {
-        try {
-          const response = await api.recruiter.saveAssessment(payload);
-          const newAssessment = {
-            ...assessment,
-            id: response.assessment_id || `assessment-${Date.now()}`,
-            groupId,
-            createdAt: new Date().toISOString(),
-            createdBy: assignedRecruiter,
-            status: 'draft'
-          };
-          setGroupAssessments([...groupAssessments, newAssessment]);
-          showToast(`Assessment "${assessment.config.title}" created successfully!`);
-        } catch (createError) {
-          const errorMessage = createError instanceof Error ? createError.message : String(createError);
-          const hasSingleAssessmentConstraint = errorMessage.includes('Only one assessment can be created for this group');
-          
-          let fallbackAssessmentId = groupAssessments.find((item) => item?.id && !item.id.toString().startsWith('assessment-'))?.id;
-          if (hasSingleAssessmentConstraint) {
-            const match = errorMessage.match(/Existing ID: ([\w-]+)/);
-            if (match && match[1]) {
-              fallbackAssessmentId = match[1];
-            }
-          }
-
-          if (!hasSingleAssessmentConstraint || !fallbackAssessmentId) {
-            throw createError;
-          }
-
-          await api.recruiter.updateAssessment(fallbackAssessmentId, payload);
-          let itemFound = false;
-          const updatedAssessments = groupAssessments.map((item) => {
-            if (item.id === fallbackAssessmentId) {
-              itemFound = true;
-              return { ...assessment, id: fallbackAssessmentId, status: item.status || 'draft' };
-            }
-            return item;
-          });
-          
-          if (!itemFound) {
-            updatedAssessments.push({
-              ...assessment,
-              id: fallbackAssessmentId,
-              groupId,
-              createdAt: new Date().toISOString(),
-              createdBy: assignedRecruiter,
-              status: 'draft'
-            });
-          }
-          
-          setGroupAssessments(updatedAssessments);
-          showToast(`Assessment "${assessment.config.title}" updated successfully!`);
-        }
-      }
+      showToast('Saving assessment...');
+      const saved = await saveGroupAssessment(assessment, positionId, groupId, groupAssessments);
+      const previous = groupAssessments.find((item) => item.id === saved.id);
+      const next = previous
+        ? { ...assessment, id: saved.id, status: previous.status || 'draft' }
+        : { ...assessment, id: saved.id, groupId, createdAt: new Date().toISOString(), createdBy: assignedRecruiter, status: 'draft' };
+      setGroupAssessments(previous
+        ? groupAssessments.map((item) => (item.id === saved.id ? next : item))
+        : [...groupAssessments, next]);
+      showToast(`Assessment "${assessment.config.title}" ${saved.updated ? 'updated' : 'created'} successfully!`);
 
       setShowAssessmentCreation(false);
       setEditingAssessmentData(null);
@@ -1257,7 +1175,7 @@ export function EnhancedGroupOverviewV2({
             name: c.name,
             avatar: c.avatar,
             email: c.email || `candidate${c.id}@example.com`,
-            phone: c.phone || `+1-555-${String(c.id).padStart(4, '0')}`,
+            phone: c.phone || '',
             assessmentScore: c.assessmentScore,
             aiInterviewScore: c.aiInterviewScore,
             liveInterviewScore: c.liveInterviewScore,
@@ -1348,6 +1266,15 @@ export function EnhancedGroupOverviewV2({
           {/* Action Buttons */}
           <div className="flex items-center flex-wrap gap-3 lg:self-end relative">
             {/* Primary CTA */}
+            {hasChecks(resultStage(currentStage)) && (
+              <button
+                type="button"
+                onClick={() => setShowGradingChecks(true)}
+                className="h-[40px] px-[16px] rounded-[8px] border border-[#e5e7eb] bg-white text-[14px] text-[#374151] hover:bg-[#f9fafb]"
+              >
+                Grading checks
+              </button>
+            )}
             {getStageActionButton()}
 
             {/* Actions Dropdown */}
@@ -1403,21 +1330,6 @@ export function EnhancedGroupOverviewV2({
                       <span className="font-medium text-gray-800">Export Candidates Data</span>
                     </button>
 
-                    <div className="border-t border-[#e5e7eb] my-1" />
-
-                    <button
-                      onClick={async () => {
-                        setShowActionsDropdown(false);
-                        if (!window.confirm('[DEV] Reset all stage progress and application statuses for this group?')) return;
-                        await resetStagesMutation.mutateAsync({ groupId });
-                        showToast('Stage progress reset');
-                      }}
-                      disabled={resetStagesMutation.isPending}
-                      className="flex items-center w-full gap-2 px-4 py-2.5 text-[13px] text-red-600 hover:bg-red-50/50 transition-colors disabled:opacity-50 text-left"
-                    >
-                      <RotateCcw size={14} className={resetStagesMutation.isPending ? "animate-spin text-red-600" : "text-red-600"} />
-                      <span className="font-medium text-red-700">{resetStagesMutation.isPending ? 'Resetting…' : 'Reset Stage Progress'}</span>
-                    </button>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -2621,36 +2533,6 @@ export function EnhancedGroupOverviewV2({
                                   <Flag size={14} className="text-[#6b7280]" />
                                 </button>
                               )}
-                              {userRole === 'recruiter' && candidate.progressionState === 'active' && (
-                                <div className="relative group">
-                                  <button className="p-2 rounded-[6px] border border-[#e5e7eb] hover:bg-[#f9fafb] transition-colors">
-                                    <MoreVertical size={14} className="text-[#6b7280]" />
-                                  </button>
-                                  <div className="absolute right-0 mt-1 w-[160px] bg-white border border-[#e5e7eb] rounded-[8px] shadow-lg opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-10">
-                                    <button
-                                      onClick={() => handleMarkCandidateState(candidate.id, 'rejected')}
-                                      className="w-full px-4 py-2 text-left text-[13px] hover:bg-[#f9fafb] flex items-center gap-2 text-red-600"
-                                    >
-                                      <Ban size={14} />
-                                      Mark Rejected
-                                    </button>
-                                    <button
-                                      onClick={() => handleMarkCandidateState(candidate.id, 'on-hold')}
-                                      className="w-full px-4 py-2 text-left text-[13px] hover:bg-[#f9fafb] flex items-center gap-2 text-amber-600"
-                                    >
-                                      <Clock size={14} />
-                                      Mark On Hold
-                                    </button>
-                                    <button
-                                      onClick={() => handleMarkCandidateState(candidate.id, 'archived')}
-                                      className="w-full px-4 py-2 text-left text-[13px] hover:bg-[#f9fafb] flex items-center gap-2 text-gray-600"
-                                    >
-                                      <Archive size={14} />
-                                      Archive
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
                             </div>
                           </td>
                         </tr>
@@ -2810,6 +2692,16 @@ export function EnhancedGroupOverviewV2({
             stageName={pipelineSteps.find(s => s.id === currentStage)?.name || ''}
             onConfirm={handleConfirmStartStage}
             onCancel={() => setShowStartStageModal(false)}
+            notice={
+              <MissingChecksWarning
+                groupId={groupId}
+                stage={resultStage(currentStage)}
+                onOpen={() => {
+                  setShowStartStageModal(false);
+                  setShowGradingChecks(true);
+                }}
+              />
+            }
           />
         )
       }
@@ -2944,6 +2836,15 @@ export function EnhancedGroupOverviewV2({
         </div>
       )}
 
+      <Dialog open={showGradingChecks} onOpenChange={setShowGradingChecks}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+          <DialogTitle className="sr-only">Grading checks</DialogTitle>
+          {showGradingChecks && (
+            <GradingChecks groupId={groupId} stage={resultStage(currentStage)} onClose={() => setShowGradingChecks(false)} />
+          )}
+        </DialogContent>
+      </Dialog>
+
       {/* Bulk Progression Modal */}
       {showBulkProgressionModal && (
         <BulkProgressionModal
@@ -2961,9 +2862,7 @@ export function EnhancedGroupOverviewV2({
             .filter(c => c.progressionState !== 'rejected')
             .map(c => {
               const src = bulkProgressFromStage || currentStage;
-              const score = src === 'ai_interview' ? c.aiInterviewScore
-                : src === 'live_interview' ? c.liveInterviewScore
-                : c.assessmentScore;
+              const score = stageScore(c, src);
               return {
                 id: c.id,
                 applicationId: c.applicationId || String(c.id),
@@ -3019,8 +2918,8 @@ export function EnhancedGroupOverviewV2({
           .map(c => ({
             id: c.id,
             name: c.name,
-            email: `candidate${c.id}@example.com`,
-            phone: `+1-555-${String(c.id).padStart(4, '0')}`,
+            email: c.email ?? '',
+            phone: c.phone || '',
             finalScore: c.assessmentScore,
             position: groupName
           }))}

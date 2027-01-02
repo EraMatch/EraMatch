@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { X, Calendar, Play, Clock } from 'lucide-react';
 import { Button } from '../../ui/button';
 
@@ -6,9 +6,10 @@ interface StartStageModalProps {
   stageName: string;
   onConfirm: (startDate: Date, expectedEndDate: Date) => void;
   onCancel: () => void;
+  notice?: ReactNode;
 }
 
-export function StartStageModal({ stageName, onConfirm, onCancel }: StartStageModalProps) {
+export function StartStageModal({ stageName, onConfirm, onCancel, notice }: StartStageModalProps) {
   const today = new Date();
   const nextWeek = new Date(today);
   nextWeek.setDate(nextWeek.getDate() + 7);
@@ -37,7 +38,7 @@ export function StartStageModal({ stageName, onConfirm, onCancel }: StartStageMo
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-6">
-      <div className="bg-white rounded-[16px] shadow-2xl max-w-lg w-full">
+      <div className="bg-white rounded-[16px] shadow-2xl max-w-lg w-full max-h-full overflow-y-auto">
         {/* Header */}
         <div className="px-8 py-6 border-b border-[#e5e7eb]">
           <div className="flex items-center justify-between">
@@ -63,6 +64,7 @@ export function StartStageModal({ stageName, onConfirm, onCancel }: StartStageMo
 
         {/* Content */}
         <div className="p-8 space-y-6">
+          {notice}
           {/* Start Date */}
           <div>
             <label className="block font-['Arimo',sans-serif] text-[14px] text-[#374151] mb-2">

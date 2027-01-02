@@ -9,10 +9,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.responses import PlainTextResponse
-from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.router import router as api_v1_router
-from app.core.config import settings
+from app.core import ai_status
+from app.core.ai_service import get_service_key
+from app.core.config import check_required_settings, settings
+from app.core.media import SignedStaticFiles
 from app.core.integrity_metrics import integrity_metrics
 from app.db.session import init_db
 
@@ -34,7 +36,10 @@ async def lifespan(app: FastAPI):
     """Application lifespan events."""
     # Startup
     logger.info(f"Starting {settings.PROJECT_NAME}...")
+    check_required_settings(settings)
+    get_service_key()
     await init_db()
+    ai_status.wake()
     yield
     # Shutdown
     logger.info(f"Shutting down {settings.PROJECT_NAME}...")
@@ -68,7 +73,9 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         exc.status_code,
         exc.detail,
     )
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    return JSONResponse(
+        status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers
+    )
 
 
 @app.exception_handler(RequestValidationError)
@@ -95,13 +102,19 @@ app.include_router(api_v1_router, prefix=settings.API_V1_STR)
 # mount  static files where we will download the videos 
 static_dir = os.path.join(os.getcwd(), "static")
 os.makedirs(static_dir, exist_ok=True)
-app.mount("/static", StaticFiles(directory=static_dir), name="static")
+app.mount("/static", SignedStaticFiles(directory=static_dir), name="static")
 
 
 @app.get("/health", tags=["Health"])
 async def health_check():
     """Health check endpoint."""
     return {"status": "healthy", "service": settings.PROJECT_NAME}
+
+
+@app.get("/health/ai", tags=["Health"])
+async def ai_health():
+    """Whether the AI service is warming, ready or down."""
+    return {"status": ai_status.status()}
 
 
 @app.get("/metrics", tags=["Observability"], response_class=PlainTextResponse)

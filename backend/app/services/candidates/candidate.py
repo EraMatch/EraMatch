@@ -10,10 +10,12 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel import select
 from sqlalchemy import text
 
+from app.core.media import sign_media
 from app.models import CandidateProfile, CandidateApplication, User, Position, CVAnalysis, GitHubAnalysis, QAGProcessingJob
 from app.schemas import CandidateCreate, CandidateUpdate, ApplicationCreate, CandidateResponse, CandidateUploadResponse
 from app.core.security import hash_password
 from app.services.email import EmailService
+from app.services.results import effective_score
 from app.services.prescore import PreScoreService
 import secrets
 import string
@@ -124,7 +126,10 @@ class CandidateService:
         from sqlalchemy import func
 
         # 1. Fetch base profile
-        query = select(CandidateProfile).where(CandidateProfile.id == candidate_id)
+        query = select(CandidateProfile).where(
+            CandidateProfile.id == candidate_id,
+            CandidateProfile.organization_id == self.organization_id,
+        )
         result = await self.session.execute(query)
         profile = result.scalar_one_or_none()
         if not profile:
@@ -576,19 +581,11 @@ class CandidateService:
                 if p.session_type == "assessment":
                     pipeline_status["assessment"]["status"] = p.status
                     # Store completion info for later use
-                    if p.status == "completed" or p.score is not None:
-                        score_val = float(p.score or 0.0)
-                        max_val = float(p.max_score or 100.0)
-                        perc = (score_val / max_val) * 100 if max_val > 0 else 0.0
-                        scores["assessment"] = round(perc, 1)
+                    scores["assessment"] = effective_score(p) or 0.0
                 elif p.session_type == "ai_interview":
                     pipeline_status["aiInterview"]["status"] = p.status
                     # Store AI interview score even if not completed
-                    if p.score is not None:
-                        score_val = float(p.score or 0.0)
-                        max_val = float(p.max_score or 100.0)
-                        perc = (score_val / max_val) * 100 if max_val > 0 else 0.0
-                        scores["aiInterview"] = round(perc, 1)
+                    scores["aiInterview"] = effective_score(p) or 0.0
                 elif p.session_type == "live_interview":
                     pipeline_status["liveInterview"]["status"] = p.status
                     if p.session_id:
@@ -614,7 +611,7 @@ class CandidateService:
         response.groupAssigned = bool(app_row and app_row[0].group_id)
         response.groupId = app.group_id if app_row else None
         response.applicationId = app.id if app_row else None
-        response.resumeUrl = app.resume_url if app_row else None
+        response.resumeUrl = sign_media(app.resume_url) if app_row else None
 
         if app_row and app.group_id:
             group_res = await self.session.execute(
@@ -818,7 +815,6 @@ class CandidateService:
                         "maxPoints": total_points,
                         "percentageScore": round(percentage_score, 1)
                     }
-                    scores["assessment"] = round(percentage_score, 1)
 
             
             # Fetch video interview responses
@@ -836,8 +832,6 @@ class CandidateService:
                 if interview_session.status == "completed":
                     pipeline_status["aiInterview"]["status"] = "completed"
                     pipeline_status["aiInterview"]["completedAt"] = interview_session.completed_at.isoformat() if interview_session.completed_at else None
-                    if interview_session.overall_score is not None:
-                        scores["aiInterview"] = round(float(interview_session.overall_score), 1)
                 elif interview_session.status == "in_progress":
                     pipeline_status["aiInterview"]["status"] = "in-progress"
                 
@@ -873,7 +867,7 @@ class CandidateService:
                         "id": str(resp.response_id),
                         "order": resp.question_order,
                         "question": resp.question_text,
-                        "videoUrl": resp.video_url,
+                        "videoUrl": sign_media(resp.video_url),
                         "transcript": resp.transcript,
                         "score": score_out_of_10,
                         "feedback": feedback_text,
@@ -895,7 +889,7 @@ class CandidateService:
                     }
             
             # Set resume URL
-            response.resumeUrl = app.resume_url
+            response.resumeUrl = sign_media(app.resume_url)
             
         response.pipelineStatus = pipeline_status
         response.assessmentData = assessment_data
@@ -1001,7 +995,7 @@ class CandidateService:
             parsed_data["contact_info"]["email"] = candidate.email
             parsed_data.setdefault("summary", f"Candidate profile for {candidate.full_name}")
 
-            scorer = PreScoreService()
+            scorer = PreScoreService(self.organization_id)
             jd_critic_result = position.jd_hdeval_qag if isinstance(position.jd_hdeval_qag, dict) else None
             if not jd_critic_result:
                 jd_critic_result = await scorer.run_position_jd_critic(
@@ -1247,10 +1241,10 @@ class CandidateService:
             "group_name": candidate["group_name"],
             "position_title": candidate["position_title"],
             "current_module": current_module,
-            "recording_url": recording["recording_url"] if recording else None,
-            "webcam_recording_url": recording["webcam_recording_url"] if recording else None,
-            "screen_recording_compressed_url": recording["screen_recording_compressed_url"] if recording else None,
-            "webcam_recording_compressed_url": recording["webcam_recording_compressed_url"] if recording else None,
+            "recording_url": sign_media(recording["recording_url"]) if recording else None,
+            "webcam_recording_url": sign_media(recording["webcam_recording_url"]) if recording else None,
+            "screen_recording_compressed_url": sign_media(recording["screen_recording_compressed_url"]) if recording else None,
+            "webcam_recording_compressed_url": sign_media(recording["webcam_recording_compressed_url"]) if recording else None,
             "duration": max(60, max_ts + 30 if max_ts > 0 else 0),
             "suspicious_timestamps": sorted(suspicious_timestamp_buckets),
             "flags": mapped_flags,

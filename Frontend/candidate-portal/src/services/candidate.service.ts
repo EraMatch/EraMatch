@@ -1,6 +1,29 @@
 import { fetchAPI } from './client';
 
+export interface Consent {
+    version: string;
+    text: string[];
+    accepted: boolean;
+}
+
+export interface Outcome {
+    position_title: string;
+    stage: string;
+    state: 'submitted' | 'under_review' | 'next_stage' | 'not_selected' | 'offer';
+    updated_at: string | null;
+    next_step: string | null;
+    // needed to answer an offer
+    offer_id?: string;
+    offer_status?: 'sent' | 'accepted' | 'declined' | 'expired' | null;
+}
+
 export const candidateService = {
+    getConsent: async () => fetchAPI<Consent>('/candidate/consent'),
+    acceptConsent: async (version: string) =>
+        fetchAPI<Consent>('/candidate/consent', { method: 'POST', body: JSON.stringify({ version }) }),
+    getOutcomes: async () => fetchAPI<Outcome[]>('/candidate/outcomes'),
+    respondToOffer: async (offerId: string, accept: boolean) =>
+        fetchAPI(`/candidate/offers/${offerId}/respond`, { method: 'POST', body: JSON.stringify({ accept }) }),
     getHome: async () => fetchAPI('/candidate/home'),
     getAssessments: async () => fetchAPI('/candidate/assessments'),
     getProfile: async () => fetchAPI('/candidate/profile'),
@@ -99,15 +122,11 @@ export const candidateService = {
         question_id: string;
         question_text: string;
         video: Blob;
-        reference_answer?: string;
     }) => {
         const form = new FormData();
         form.append('session_id', data.session_id);
         form.append('question_id', data.question_id);
         form.append('question_text', data.question_text);
-        if (data.reference_answer) {
-            form.append('reference_answer', data.reference_answer);
-        }
         form.append('video', data.video, `${data.question_id}.webm`);
 
         return fetchAPI('/interview/response', {

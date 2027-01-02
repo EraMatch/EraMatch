@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { CandidateNotes } from '../groups/results/CandidateNotes';
 import { ChevronLeft, Github, Mail, Phone, MapPin, Calendar, AlertTriangle, FileText, Video, BarChart3, MessageSquare, Download, CheckCircle, XCircle, TrendingUp, Play, Clock, ThumbsUp, ThumbsDown, Activity, Eye, MessageCircle, ExternalLink, FileCheck, Smile, Frown, Meh, Loader2, Lock, ShieldCheck, Award, Zap, Code2, Cpu, Layers, Globe, Terminal, Briefcase, Users } from 'lucide-react';
 
 interface CriterionScore {
@@ -60,6 +61,7 @@ import { CandidateRail } from '../groups/results/CandidateRail';
 import type { RailCandidate } from '../groups/results/CandidateRail';
 import { AnswerReviewWithHITL } from '../assessments/AnswerReviewWithHITL';
 import { ModuleDetailAssessment } from '../assessments/ModuleDetailAssessment';
+import { scoreOutOfTen } from '../groups/results/recruiterMath';
 import { ModuleDetailAIInterview } from '../interviews/ModuleDetailAIInterview';
 
 export type TabType = 'overview' | 'resume' | 'github' | 'assessment' | 'integrity' | 'interview' | 'live-interview' | 'notes' | 'final-report';
@@ -143,7 +145,6 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
   const [githubQuestionTypeFilter, setGithubQuestionTypeFilter] = useState<'all' | 'mcq' | 'essay' | 'coding'>('all');
   const [showModuleDetail, setShowModuleDetail] = useState(false);
   const [showAIInterviewDetail, setShowAIInterviewDetail] = useState(false);
-  const [notesValue, setNotesValue] = useState('');
 
   const [assessmentResetLoading, setAssessmentResetLoading] = useState(false);
   const [assessmentResetMessage, setAssessmentResetMessage] = useState<string | null>(null);
@@ -160,7 +161,7 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
     }
   }, [initialTab]);
 
-  const { data: candidate, isLoading } = useCandidateDetail(candidateId);
+  const { data: candidate, isLoading, refetch: refetchCandidate } = useCandidateDetail(candidateId);
 
   const resolvedApplicationId = applicationId || (candidate as any)?.applicationId || (candidate as any)?.application_id;
 
@@ -264,18 +265,6 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
     completedAt: 'N/A',
     duration: 'N/A',
     topicScores: []
-  };
-
-  const formatInterviewScore = (value: unknown): string => {
-    const numericValue = Number(value);
-    if (!Number.isFinite(numericValue) || numericValue < 0) {
-      return 'N/A';
-    }
-
-    const normalizedValue = numericValue > 10 ? numericValue / 10 : numericValue;
-    return Number.isInteger(normalizedValue)
-      ? String(normalizedValue)
-      : normalizedValue.toFixed(1);
   };
 
   const interviewData = candidate.interviewData || {
@@ -653,11 +642,16 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
                   {/* Action buttons */}
                   <div className="flex items-center gap-2 flex-shrink-0">
                     <button
-                      onClick={() => {
-                        const resumeUrl = resolveBackendMediaUrl(candidate.resumeUrl);
-                        if (resumeUrl) {
-                          window.open(resumeUrl, '_blank');
+                      onClick={async () => {
+                        // the link expires, so ask for a fresh one. open the tab first to avoid popup blocking
+                        const tab = window.open('', '_blank');
+                        const { data } = await refetchCandidate();
+                        const resumeUrl = resolveBackendMediaUrl((data as any)?.resumeUrl);
+                        if (tab && resumeUrl) {
+                          tab.opener = null;
+                          tab.location.href = resumeUrl;
                         } else {
+                          tab?.close();
                           alert("No resume available for download.");
                         }
                       }}
@@ -773,10 +767,10 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
                       AI Interview
                     </div>
                     <div className="text-[32px] font-bold text-purple-600 leading-none font-['Arimo',sans-serif]">
-                      {formatInterviewScore(displayAIInterviewScore)}<span className="text-[18px] text-purple-400">/10</span>
+                      {scoreOutOfTen(displayAIInterviewScore)}<span className="text-[18px] text-purple-400">/10</span>
                     </div>
                     <div className="mt-2 h-1 rounded-full bg-purple-100 mx-auto w-14 overflow-hidden">
-                      <div className="h-full bg-purple-500 rounded-full" style={{ width: `${Math.min(100, Number(formatInterviewScore(displayAIInterviewScore)) * 10)}%` }} />
+                      <div className="h-full bg-purple-500 rounded-full" style={{ width: `${Math.min(100, Number(scoreOutOfTen(displayAIInterviewScore)) * 10)}%` }} />
                     </div>
                   </button>
                 )}
@@ -1695,19 +1689,9 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
                   <h3 className="text-[16px] font-bold text-slate-800 font-['Arimo',sans-serif]">Recruiter Notes</h3>
                   <span className="text-[12px] text-slate-400 font-['Arimo',sans-serif]">Private to your team</span>
                 </div>
-                <textarea
-                  value={notesValue}
-                  onChange={(e) => setNotesValue(e.target.value)}
-                  placeholder="Add private notes about this candidate..."
-                  rows={10}
-                  className="w-full px-4 py-3 rounded-2xl border border-slate-200 font-['Arimo',sans-serif] text-[14px] text-slate-700 resize-none bg-white shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:border-transparent placeholder:text-slate-300 transition-shadow"
-                />
-                <div className="flex items-center justify-between">
-                  <span className="text-[12px] text-slate-400 font-['Arimo',sans-serif]">{notesValue.length} characters</span>
-                  <button className="h-[40px] px-6 rounded-xl bg-indigo-600 hover:bg-[#5558e3] font-['Arimo',sans-serif] text-[14px] text-white font-medium transition-colors shadow-sm">
-                    Save Notes
-                  </button>
-                </div>
+                {applicationId
+                  ? <CandidateNotes applicationId={applicationId} />
+                  : <p className="text-[14px] text-slate-500">Open the candidate from a group to see and add notes.</p>}
               </div>
             )}
 
@@ -1916,7 +1900,7 @@ export function CandidateProfile({ candidateId, applicationId, onBack, showFinal
                     <div className="bg-white border border-[#e5e7eb] rounded-2xl p-6">
                       <h3 className="text-[#111827] mb-3">Final Recommendation</h3>
                       <p className="text-sm text-gray-700 leading-relaxed mb-4">
-                        This recommendation is generated from current pipeline outcomes and score signals for {candidate.name}. Pre-score is {formatScore(scoreBreakdown?.pre_score_final ?? scoreBreakdown?.match_score, 0)}%, assessment is {formatScore(candidate.scores.assessment, 0)}%, AI interview is {formatInterviewScore(candidate.scores.aiInterview)}/10, and GitHub is {showGithubProfileLock ? 'pending' : formatScore(displayGithubScore, 0)}.
+                        This recommendation is generated from current pipeline outcomes and score signals for {candidate.name}. Pre-score is {formatScore(scoreBreakdown?.pre_score_final ?? scoreBreakdown?.match_score, 0)}%, assessment is {formatScore(candidate.scores.assessment, 0)}%, AI interview is {scoreOutOfTen(candidate.scores.aiInterview)}/10, and GitHub is {showGithubProfileLock ? 'pending' : formatScore(displayGithubScore, 0)}.
                       </p>
                       {recommendationReasons.length > 0 && (
                         <div className="mb-4">

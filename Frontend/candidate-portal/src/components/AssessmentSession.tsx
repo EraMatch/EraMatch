@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { createAnswerSaver, answerValue, type AnswerSaver, type AnswerData } from '../utils/answerSaver';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
 import { AlertCircle, ChevronLeft, ChevronRight, Clock, CheckCircle2, Code2, Flag, Play, Loader2, Send } from 'lucide-react';
@@ -8,8 +9,8 @@ import { captureVideoFrameBase64, toWaveformPayload, quantizeWaveform, quantizeT
 import { useExamLockdown } from '../hooks/useExamLockdown';
 import { useFullscreenGuard } from '../hooks/useFullscreenGuard';
 import { FullscreenCountdownOverlay } from './FullscreenCountdownOverlay';
+import { openAudioStream, postProctoring } from '@/services/ai-service';
 
-const AI_SERVICE_BASE_URL = (import.meta as any).env?.VITE_AI_SERVICE_URL || 'http://localhost:8001';
 const ENABLE_BIOMETRIC_BETA = ((import.meta as any).env?.VITE_ENABLE_BIOMETRIC_BETA ?? 'true') !== 'false';
 const BIOMETRIC_SAMPLE_INTERVAL_MS = Number((import.meta as any).env?.VITE_BIOMETRIC_SAMPLE_INTERVAL_MS || 2000);
 const BIOMETRIC_ANALYSIS_INTERVAL_MS = Number((import.meta as any).env?.VITE_BIOMETRIC_ANALYSIS_INTERVAL_MS || 20000);
@@ -44,6 +45,7 @@ interface Question {
   starterCode?: string;
   language?: string;
   testCases?: { input: string; expected_output: string; expected?: string; is_hidden?: boolean }[];
+  hiddenTestCount?: number;
   points: number;
   section_title?: string;
   functionName?: string;
@@ -122,6 +124,10 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
   const currentQuestionIdRef = useRef<string | undefined>(undefined);
   const currentQuestionIndexRef = useRef(0);
   const audioWsRef = useRef<WebSocket | null>(null);
+  const saverRef = useRef<AnswerSaver | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitRef = useRef<() => void>(() => {});
 
 
   const FULLSCREEN_COUNTDOWN = 15;
@@ -129,12 +135,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
   const { countdownActive: fsCountdownActive, secondsLeft: fsSecondsLeft, enterFullscreen } =
     useFullscreenGuard({
       enabled: !!sessionId && !assessmentComplete,
-      onCountdownExpired: () => {
-        if (sessionId) {
-          api.candidate.submitAssessment({ session_id: sessionId }).catch(() => {});
-        }
-        setAssessmentComplete(true);
-      },
+      onCountdownExpired: () => submitRef.current(),
       countdownSeconds: FULLSCREEN_COUNTDOWN,
     });
 
@@ -213,14 +214,25 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
           browser_info: browserInfo,
         }) as any;
         setSessionId(session.session_id);
+        const saver = createAnswerSaver(
+          session.session_id,
+          (questionId, answerData) => api.candidate.saveAnswer({
+            session_id: session.session_id,
+            question_id: questionId,
+            answer_data: answerData,
+          }),
+          window.localStorage,
+        );
+        saverRef.current = saver;
 
         // Use remaining_seconds from backend if resuming, otherwise full duration
         if (session.remaining_seconds !== undefined && session.remaining_seconds !== null) {
           if (session.remaining_seconds <= 0) {
             // Timer already expired — auto-submit immediately
-            try {
-              await api.candidate.submitAssessment({ session_id: session.session_id });
-            } catch (e) { console.error('Auto-submit expired session:', e); }
+            if (!(await saver.flush())) {
+              throw new Error('Your time ended, but some answers are not sent yet. Check your connection and reload.');
+            }
+            await api.candidate.submitAssessment({ session_id: session.session_id });
             setAssessmentComplete(true);
             setIsLoading(false);
             return;
@@ -254,6 +266,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
             starterCode: q.question_config?.starter_code,
             language: lang,
             testCases: q.question_config?.test_cases,
+            hiddenTestCount: (q.question_config?.hidden_test_count || 0) as number,
             points: q.points || 10,
             section_title: q.section_title,
             functionName: q.question_config?.function_name as string | undefined,
@@ -275,22 +288,25 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
         });
         setSelectedLanguages(initialLanguages);
 
-        // Restore saved answers if resuming
-        if (session.saved_answers) {
-          const restoredAnswers: Record<string, string | number> = {};
-          const restoredAttempts: Record<string, number> = {};
-          for (const [qid, data] of Object.entries(session.saved_answers as Record<string, any>)) {
-            const ad = data.answer_data;
-            if (ad) {
-              if (ad.selected_option !== undefined) restoredAnswers[qid] = ad.selected_option;
-              else if (ad.text !== undefined) restoredAnswers[qid] = ad.text;
-              else if (ad.code !== undefined) restoredAnswers[qid] = ad.code;
-            }
-            if (data.attempt_count) restoredAttempts[qid] = data.attempt_count;
-          }
-          setAnswers(restoredAnswers);
-          setAttemptCounts(restoredAttempts);
+        // server answers first, then anything typed here that never reached the server
+        const saved: Record<string, any> = session.saved_answers || {};
+        const restored: Record<string, AnswerData> = {};
+        const restoredAttempts: Record<string, number> = {};
+        for (const [qid, data] of Object.entries(saved)) {
+          if (data.answer_data) restored[qid] = data.answer_data;
+          if (data.attempt_count) restoredAttempts[qid] = data.attempt_count;
         }
+        Object.assign(restored, saver.drafts());
+        const restoredAnswers: Record<string, string | number> = {};
+        for (const [qid, data] of Object.entries(restored)) {
+          const value = answerValue(data);
+          if (value !== undefined) restoredAnswers[qid] = value;
+          if (typeof data.language === 'string') initialLanguages[qid] = data.language;
+        }
+        setSelectedLanguages({ ...initialLanguages });
+        setAnswers(restoredAnswers);
+        setAttemptCounts(restoredAttempts);
+        void saver.flush();
       } catch (error) {
         console.error('Failed to fetch/start assessment:', error);
         console.error('Error details:', error instanceof Error ? error.message : String(error));
@@ -418,11 +434,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
     payload: Record<string, unknown>,
   ): Promise<ProctoringSignalResult | null> => {
     try {
-      const response = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/${signal}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const response = await postProctoring(signal, payload);
       if (!response.ok) {
         const errorPayload = await response.json().catch(() => null);
         if (response.status === 422 && errorPayload?.detail?.proof) {
@@ -697,9 +709,8 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
       }
     };
 
-    const wsUrl = `${AI_SERVICE_BASE_URL.replace(/^http/, 'ws')}/proctoring/ws/audio-stream/${sessionId}`;
-    const ws = new WebSocket(wsUrl);
-    ws.onmessage = (event) => {
+    let captureStopped = false;
+    const handleAudioMessage = (event: MessageEvent) => {
       try {
         const data = JSON.parse(event.data);
         if (data.status === 'processed') {
@@ -714,7 +725,17 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
         }
       } catch (e) { console.error('WebSocket message parsing failed', e); }
     };
-    audioWsRef.current = ws;
+    openAudioStream(sessionId)
+      .then((ws) => {
+        // The effect may have been cleaned up while the token was loading.
+        if (captureStopped) {
+          ws.close();
+          return;
+        }
+        ws.onmessage = handleAudioMessage;
+        audioWsRef.current = ws;
+      })
+      .catch((err) => console.error('[Proctoring] Audio stream unavailable:', err));
 
     const sampleInterval = window.setInterval(() => {
       sampleAudioSilence();
@@ -835,11 +856,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
       // --- YOLO Object Detection (phone/book/person) ---
       if (frameB64) {
         try {
-          const envResponse = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/environment`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: sessionId, frame_b64: frameB64, screen_frame_b64: screenFrameB64 }),
-          });
+          const envResponse = await postProctoring('environment', { session_id: sessionId, frame_b64: frameB64, screen_frame_b64: screenFrameB64 });
           if (envResponse.ok) {
             const envResult = await envResponse.json();
             if (envResult.risk_score > BIOMETRIC_RISK_THRESHOLD) {
@@ -866,16 +883,12 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
           try {
               const storedFaceEncodingStr = sessionStorage.getItem('reference_face_encoding');
               const storedFaceEncoding = storedFaceEncodingStr ? JSON.parse(storedFaceEncodingStr) : null;
-              const unifiedResponse = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/analyze-frame`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+              const unifiedResponse = await postProctoring('analyze-frame', {
                   session_id: sessionId,
                   frame_b64: hiResFrame,
                   stored_face_encoding: storedFaceEncoding,
                   face_check_interval: 10.0,
-                }),
-              });
+                });
             if (unifiedResponse.ok) {
               const unified = await unifiedResponse.json();
               // Report any violations from the unified analysis
@@ -948,6 +961,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
         void audioContextRef.current.close();
         audioContextRef.current = null;
       }
+      captureStopped = true;
       if (audioWsRef.current) {
         audioWsRef.current.close();
         audioWsRef.current = null;
@@ -979,22 +993,8 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
         // Update timer from backend (authoritative source)
         setAssessmentTimer(status.remaining_seconds);
         
-        // Periodic save of all current answers
-        for (const q of questions) {
-          if (answers[q.id] !== undefined) {
-            const answerData = q.type === 'mcq'
-              ? { selected_option: answers[q.id] }
-              : q.type === 'essay'
-                ? { text: answers[q.id] }
-                : { code: answers[q.id] as string, language: selectedLanguages[q.id] || q.language || 'python' };
-            
-            api.candidate.saveAnswer({
-              session_id: sessionId,
-              question_id: q.id,
-              answer_data: answerData,
-            }).catch(err => console.error('Periodic save failed:', err));
-          }
-        }
+        // retry anything that has not reached the server
+        await saverRef.current?.flush();
       } catch (err) {
         console.error('Heartbeat sync failed:', err);
       }
@@ -1017,18 +1017,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
         if (prev <= 1) {
           clearInterval(timer);
           // Auto-submit when timer reaches 0
-          if (sessionId) {
-            api.candidate.submitAssessment({ session_id: sessionId })
-              .then(() => {
-                setAssessmentComplete(true);
-              })
-              .catch((err: unknown) => {
-                console.error('Failed to auto-submit on timer expiry:', err);
-                setAssessmentComplete(true);
-              });
-          } else {
-            setAssessmentComplete(true);
-          }
+          submitRef.current();
           return 0;
         }
         return prev - 1;
@@ -1170,20 +1159,17 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
     }));
     handleActivity();
 
-    // Auto-save answer to backend (debounced via timeout)
-    if (sessionId) {
-      const answerData = currentQuestion.type === 'mcq'
-        ? { selected_option: value }
-        : currentQuestion.type === 'essay'
-          ? { text: value }
-          : { code: value, language: selectedLanguages[currentQuestion.id] || currentQuestion.language || 'python' };
+    queueSave(currentQuestion, value, selectedLanguages[currentQuestion.id]);
+  };
 
-      api.candidate.saveAnswer({
-        session_id: sessionId,
-        question_id: currentQuestion.id,
-        answer_data: answerData,
-      }).catch(err => console.error('Failed to save answer:', err));
-    }
+  const queueSave = (q: Question, value: string | number, language?: string) => {
+    const data: AnswerData = q.type === 'mcq'
+      ? { selected_option: value }
+      : q.type === 'essay'
+        ? { text: value }
+        : { code: value, language: language || q.language || 'python' };
+    saverRef.current?.edit(q.id, data);
+    void saverRef.current?.flush();
   };
 
   const handleNextQuestion = () => {
@@ -1201,16 +1187,25 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
   };
 
   const handleSubmitAssessment = async () => {
-    if (!sessionId) return;
+    if (!sessionId || isSubmitting) return;
+    setIsSubmitting(true);
+    setSubmitError(null);
     try {
-      const result = await api.candidate.submitAssessment({ session_id: sessionId }) as any;
-      console.log('Assessment submitted:', result);
+      if (saverRef.current && !(await saverRef.current.flush())) {
+        throw new Error('Some answers are not saved yet.');
+      }
+      await api.candidate.submitAssessment({ session_id: sessionId });
       setAssessmentComplete(true);
     } catch (error) {
-      console.error('Failed to submit assessment:', error);
-      setAssessmentComplete(true);
+      const message = error instanceof Error ? error.message : String(error);
+      // another tab or the server timer may have submitted first
+      if (/already (submitted|completed)/i.test(message)) setAssessmentComplete(true);
+      else setSubmitError(message);
+    } finally {
+      setIsSubmitting(false);
     }
   };
+  submitRef.current = handleSubmitAssessment;
 
   const handleSubmitClick = () => {
     const unansweredCount = questions.length - answeredCount;
@@ -1460,6 +1455,18 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
       onKeyDown={handleActivity}
     >
       {/* Fullscreen guard countdown overlay */}
+      {submitError && (
+        <div role="alert" className="fixed inset-x-4 bottom-4 z-[70] mx-auto flex max-w-xl flex-col gap-3 rounded-2xl bg-red-50 p-4 text-sm text-red-900 shadow-lg sm:flex-row sm:items-center">
+          <p className="flex-1">
+            Your test is not submitted yet. Your answers are kept on this device. Check your connection and retry.
+            <span className="mt-1 block text-xs text-red-700 break-words">{submitError}</span>
+          </p>
+          <Button onClick={handleSubmitAssessment} disabled={isSubmitting}>
+            {isSubmitting ? 'Submitting...' : 'Retry submit'}
+          </Button>
+        </div>
+      )}
+
       {fsCountdownActive && (
         <FullscreenCountdownOverlay
           secondsLeft={fsSecondsLeft}
@@ -1871,7 +1878,7 @@ export function AssessmentSession({ onSignOut, onComplete, screenStream }: Asses
                             {(testResults[currentQuestion.id] as any[]).filter((r: any) => r.passed).length} / {(testResults[currentQuestion.id] as any[]).length} Visible Passed
                           </span>
                           {(() => {
-                            const hiddenCount = (currentQuestion.testCases || []).filter(tc => tc.is_hidden).length;
+                            const hiddenCount = currentQuestion.hiddenTestCount || 0;
                             return hiddenCount > 0 ? (
                               <span className="text-xs text-purple-600">🔒 {hiddenCount} hidden · revealed on submit</span>
                             ) : null;

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { resumeIndex } from '../utils/answerSaver';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
@@ -9,8 +10,8 @@ import { captureVideoFrameBase64, toWaveformPayload } from '../utils/proctoringP
 import { queryKeys } from '../lib/queryKeys';
 import { useFullscreenGuard } from '../hooks/useFullscreenGuard';
 import { FullscreenCountdownOverlay } from './FullscreenCountdownOverlay';
+import { postProctoring } from '@/services/ai-service';
 
-const AI_SERVICE_BASE_URL = (import.meta as any).env?.VITE_AI_SERVICE_URL || 'http://localhost:8001';
 const ENABLE_BIOMETRIC_BETA = ((import.meta as any).env?.VITE_ENABLE_BIOMETRIC_BETA ?? 'true') !== 'false';
 const BIOMETRIC_SAMPLE_INTERVAL_MS = Number((import.meta as any).env?.VITE_BIOMETRIC_SAMPLE_INTERVAL_MS || 2000);
 const BIOMETRIC_ANALYSIS_INTERVAL_MS = Number((import.meta as any).env?.VITE_BIOMETRIC_ANALYSIS_INTERVAL_MS || 20000);
@@ -80,6 +81,8 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
   const [isLoading, setIsLoading] = useState(true);
   const [questions, setQuestions] = useState<string[]>([]);
   const [interviewComplete, setInterviewComplete] = useState(false);
+  const [allAnswered, setAllAnswered] = useState(false);
+  const [finishError, setFinishError] = useState(false);
 
   // Backend integration state
   const [configId, setConfigId] = useState<string | null>(null);
@@ -132,6 +135,11 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
           onCompletion();
           return;
         }
+        // pick up after the last answer the server already has
+        const progress = await api.candidate.getInterviewStatus(sessionData.session_id) as any;
+        const next = resumeIndex(data.questions.map((q: any) => q.id), progress.responses ?? []);
+        setCurrentQuestion(Math.min(next + 1, data.questions.length));
+        setAllAnswered(next === data.questions.length && next > 0);
       } catch (error) {
         console.error('Failed to fetch interview config:', error);
         setLoadError('Failed to load interview questions. Please refresh the page and try again.');
@@ -278,11 +286,7 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
     payload: Record<string, unknown>,
   ): Promise<ProctoringSignalResult | null> => {
     try {
-      const response = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/${signal}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const response = await postProctoring(signal, payload);
       if (!response.ok) {
         const errorPayload = await response.json().catch(() => null);
         if (response.status === 422 && errorPayload?.detail?.proof) {
@@ -906,11 +910,7 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
     setFaceCaptureDone(true);
 
     try {
-      const res = await fetch(`${AI_SERVICE_BASE_URL}/proctoring/extract-face-encoding`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ frame_b64: dataUrl.split(',')[1], session_id: null }),
-      });
+      const res = await postProctoring('extract-face-encoding', { frame_b64: dataUrl.split(',')[1], session_id: null });
       if (res.ok) {
         const { encoding } = await res.json();
         if (Array.isArray(encoding) && encoding.length > 0) {
@@ -991,6 +991,22 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
       }
       chunksRef.current = [];
     }
+  };
+
+  const finishInterview = async () => {
+    if (!sessionId) return;
+    setFinishError(false);
+    try {
+      await api.candidate.completeInterview({ session_id: sessionId });
+    } catch (err) {
+      console.error('Failed to mark session complete:', err);
+      setFinishError(true);
+      return;
+    }
+    stopCamera();
+    // reflect the completed state on the home page right away
+    queryClient.invalidateQueries({ queryKey: queryKeys.candidate.home() });
+    setInterviewComplete(true);
   };
 
   const handleNextQuestion = async () => {
@@ -1074,26 +1090,7 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
             document.exitFullscreen().catch(() => {});
           }
 
-          // Mark session as completed in backend first
-          if (sessionId) {
-            try {
-              await fetch('/api/v1/interview/complete', {
-                method: 'POST',
-                headers: {
-                  'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
-                  'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({ session_id: sessionId })
-              });
-              console.log('Session marked as completed');
-            } catch (err) {
-              console.error('Failed to mark session complete:', err);
-            }
-          }
-
-          // Invalidate home cache so the portal reflects the completed state immediately
-          queryClient.invalidateQueries({ queryKey: queryKeys.candidate.home() });
-          setInterviewComplete(true);
+          await finishInterview();
         }
       }, 500);
     } catch (error) {
@@ -1372,6 +1369,19 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
       )}
 
       {/* Interview Complete Page */}
+      {!interviewComplete && (finishError || allAnswered) && (
+        <div role="alert" className="fixed inset-x-4 bottom-4 z-[70] mx-auto flex max-w-xl flex-col gap-3 rounded-2xl bg-amber-50 p-4 text-sm text-amber-900 shadow-lg sm:flex-row sm:items-center">
+          <p className="flex-1">
+            {finishError
+              ? 'Your answers are saved, but the interview is not submitted yet. Check your connection and retry.'
+              : 'All your answers are saved. Finish to submit the interview.'}
+          </p>
+          <button type="button" onClick={finishInterview} className="rounded-full bg-gray-900 px-4 py-2 font-medium text-white">
+            {finishError ? 'Retry submit' : 'Finish interview'}
+          </button>
+        </div>
+      )}
+
       {interviewComplete ? (
         <div className="flex flex-col items-center justify-center min-h-screen p-8">
           <Card className="max-w-2xl w-full p-12 text-center">
@@ -1399,7 +1409,6 @@ export function RecordedInterviewFlow({ onSignOut, onExit, onCompletion }: Recor
                 </div>
                 <p className="text-sm text-blue-600">
                   Our AI is now analyzing your video responses. This typically takes a few minutes.
-                  You can check your results on the monitoring page.
                 </p>
               </div>
 

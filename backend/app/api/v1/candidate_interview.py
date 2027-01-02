@@ -11,12 +11,16 @@ import json
 import logging
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
-from fastapi import APIRouter, HTTPException, BackgroundTasks, UploadFile, File, Form
+from fastapi import Depends, APIRouter, HTTPException, BackgroundTasks, UploadFile, File, Form
 from pydantic import BaseModel
 from sqlalchemy import text, bindparam, String
 from sqlalchemy.dialects.postgresql import UUID as pgUUID, JSONB
 
+from app.schemas.candidate_questions import CandidateInterviewQuestion
+from app.api.v1.consent import require_consent
 from app.api.deps import CurrentCandidate, DbSession
+from app.core.media import WORKER_LINK_TTL, sign_media
+from app.services import results
 from app.core.config import settings
 from app.core.integrity_metrics import integrity_metrics
 
@@ -123,22 +127,6 @@ def _resolve_rubric_checks(questions_data, question_id: str, question_text: str)
     return None
 
 
-def _parse_feedback_value(value) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, dict):
-        return value.get("feedback") or json.dumps(value)
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            return value
-        if isinstance(parsed, dict):
-            return parsed.get("feedback") or json.dumps(parsed)
-        return str(parsed)
-    return str(value)
-
-
 # =============================================================================
 # SCHEMAS
 # =============================================================================
@@ -148,7 +136,7 @@ class InterviewConfigResponse(BaseModel):
     config_id: str
     title: str | None
     instructions: str | None
-    questions: list[dict]
+    questions: list[CandidateInterviewQuestion]
     think_time_seconds: int
     answer_time_seconds: int
     max_retakes: int
@@ -184,11 +172,22 @@ class SubmitResponseResponse(BaseModel):
     message: str | None = None  # Optional for flexibility
 
 
+class AnswerStatus(BaseModel):
+    """One answer, without its grading."""
+    response_id: str
+    question_id: str
+    question_order: int
+    question_text: str
+    video_url: str | None = None
+    transcript: str | None = None
+    status: str
+
+
 class ProcessingStatusResponse(BaseModel):
     """Processing status for a session."""
     session_id: str
     status: str
-    responses: list[dict]
+    responses: list[AnswerStatus]
 
 
 class InterviewIntegrityEventRequest(BaseModel):
@@ -367,7 +366,7 @@ async def get_interview_config(candidate: CurrentCandidate, session: DbSession):
                 ON cpp.application_id = ca.application_id
                 AND cpp.stage_id = gps.stage_id
             WHERE ca.candidate_id = :cid
-              AND COALESCE(gps.state, 'not_started') = 'active'
+              AND (gps.state = 'active' OR cpp.extended_until > (NOW() AT TIME ZONE 'UTC'))
               AND cpp.status IN ('unlocked', 'in_progress')
               AND (ca.is_deleted = false OR ca.is_deleted IS NULL)
             LIMIT 1
@@ -488,7 +487,7 @@ async def get_interview_config(candidate: CurrentCandidate, session: DbSession):
     )
 
 
-@router.post("/start", response_model=StartSessionResponse)
+@router.post("/start", response_model=StartSessionResponse, dependencies=[Depends(require_consent)])
 async def start_interview_session(
     request: StartSessionRequest,
     candidate: CurrentCandidate,
@@ -511,7 +510,7 @@ async def start_interview_session(
                 gps.stage_type,
                 gps.config_id,
                 gps.acceptance_criteria,
-                cpp.progress_id,
+                cpp.stage_id,
                 cpp.status
             FROM candidate_applications ca
             JOIN group_pipeline_stages gps ON ca.group_id = gps.group_id 
@@ -520,7 +519,7 @@ async def start_interview_session(
                 ON cpp.application_id = ca.application_id
                 AND cpp.stage_id = gps.stage_id
             WHERE ca.candidate_id = :cid 
-                AND gps.state = 'active'
+                AND (gps.state = 'active' OR cpp.extended_until > (NOW() AT TIME ZONE 'UTC'))
                 AND cpp.status IN ('unlocked', 'in_progress')
                 AND (ca.is_deleted = false OR ca.is_deleted IS NULL)
             LIMIT 1
@@ -538,7 +537,7 @@ async def start_interview_session(
     stage_type = row["stage_type"]
     stage_config_id = row["config_id"]
     criteria = row["acceptance_criteria"] or {}
-    progress_id = row["progress_id"]
+    stage_id = row["stage_id"]
     interview_type = "recorded"
 
     # Resolve the actual AI interview config used for the ongoing session.
@@ -643,20 +642,8 @@ async def start_interview_session(
             ),
             {"sid": existing_session[0]}
         )
-        await session.execute(
-            text("""
-                UPDATE candidate_pipeline_progress
-                SET status = 'in_progress',
-                    session_id = :sid,
-                    session_type = :stype,
-                    started_at = COALESCE(started_at, NOW())
-                WHERE progress_id = :progress_id
-            """).bindparams(
-                bindparam("sid", type_=pgUUID(as_uuid=True)),
-                bindparam("progress_id", type_=pgUUID(as_uuid=True)),
-                bindparam("stype", type_=String),
-            ),
-            {"sid": existing_session[0], "progress_id": progress_id, "stype": current_stage_type}
+        await results.mark_started(
+            session, UUID(application_id), stage_id, existing_session[0], current_stage_type
         )
         await session.commit()
         return StartSessionResponse(
@@ -669,10 +656,10 @@ async def start_interview_session(
         text("""
             INSERT INTO ongoing_interviews (
                 session_id, config_id, application_id,
-                organization_id, interview_type, status, started_at
+                organization_id, interview_type, status, started_at, flag_count
             ) VALUES (
                 :sid, :config_id, :app_id,
-                :org_id, :itype, 'in_progress', NOW()
+                :org_id, :itype, 'in_progress', NOW(), 0
             )
         """).bindparams(
             bindparam("sid", type_=pgUUID(as_uuid=True)),
@@ -690,20 +677,7 @@ async def start_interview_session(
         }
     )
 
-    await session.execute(
-        text("""
-            UPDATE candidate_pipeline_progress
-            SET status = 'in_progress',
-                session_id = :sid,
-                session_type = 'ai_interview',
-                started_at = COALESCE(started_at, NOW())
-            WHERE progress_id = :progress_id
-        """).bindparams(
-            bindparam("sid", type_=pgUUID(as_uuid=True)),
-            bindparam("progress_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {"sid": UUID(session_id), "progress_id": progress_id}
-    )
+    await results.mark_started(session, UUID(application_id), stage_id, UUID(session_id), "ai_interview")
     await session.commit()
     
     return StartSessionResponse(
@@ -712,7 +686,7 @@ async def start_interview_session(
     )
 
 
-@router.post("/response", response_model=SubmitResponseResponse)
+@router.post("/response", response_model=SubmitResponseResponse, dependencies=[Depends(require_consent)])
 async def submit_video_response(
     background_tasks: BackgroundTasks,
     session: DbSession,
@@ -721,7 +695,6 @@ async def submit_video_response(
     question_id: str = Form(...),
     question_text: str = Form(...),
     video: UploadFile = File(...),
-    reference_answer: str | None = Form(None),
 ):
     """
     Submit a video response for a question (multipart/form-data upload).
@@ -751,8 +724,8 @@ async def submit_video_response(
     if session_row["status"] == "completed":
         raise HTTPException(status_code=400, detail="Interview session already completed")
 
-    if not reference_answer:
-        reference_answer = _resolve_reference_answer(
+    # only the server says what a good answer is
+    reference_answer = _resolve_reference_answer(
             session_row["questions"] or {},
             question_id,
             question_text,
@@ -770,7 +743,16 @@ async def submit_video_response(
         question_text,
     )
 
-    response_id = str(uuid4())
+    # a retried or resumed upload replaces the earlier answer to the same question
+    previous = (await session.execute(
+        text("""
+            SELECT response_id FROM interview_responses
+            WHERE session_id = :session_id AND question_id = :question_id
+            LIMIT 1
+        """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
+        {"session_id": session_id, "question_id": question_id},
+    )).scalar_one_or_none()
+    response_id = str(previous) if previous else str(uuid4())
     
     # Save uploaded video to disk
     upload_dir = "static/uploads"
@@ -794,34 +776,45 @@ async def submit_video_response(
     # URL for access (relative to backend base)
     video_url_db = f"/static/uploads/{filename}"
     # Absolute URL for worker
-    video_url_full = f"{settings.BACKEND_URL}/static/uploads/{filename}"
+    video_url_full = sign_media(f"{settings.BACKEND_URL}{video_url_db}", WORKER_LINK_TTL)
 
     # Determine question_order atomically — MAX+1 inside the INSERT avoids
     # the read-then-write race that COUNT(*) has under concurrent uploads.
     next_order = None  # resolved inside the INSERT via a subquery
 
-    await session.execute(
-        text("""
-            INSERT INTO interview_responses (
-                response_id, session_id, question_id, question_order,
-                question_text, video_url, retake_number, answered_at, processing_status
-            ) VALUES (
-                :response_id, :session_id, :question_id,
-                COALESCE((SELECT MAX(question_order) FROM interview_responses WHERE session_id = :session_id), 0) + 1,
-                :question_text, :video_url, 1, NOW(), 'pending'
-            )
-        """).bindparams(
-            bindparam("response_id", type_=pgUUID(as_uuid=True)),
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "response_id": UUID(response_id),
-            "session_id": session_id,
-            "question_id": question_id,
-            "question_text": question_text,
-            "video_url": video_url_db,
-        }
-    )
+    if previous:
+        await session.execute(
+            text("""
+                UPDATE interview_responses
+                SET video_url = :video_url, answered_at = NOW(), processing_status = 'pending',
+                    transcript = NULL, ai_score = NULL, ai_feedback = NULL
+                WHERE response_id = :response_id
+            """).bindparams(bindparam("response_id", type_=pgUUID(as_uuid=True))),
+            {"response_id": UUID(response_id), "video_url": video_url_db},
+        )
+    else:
+        await session.execute(
+            text("""
+                INSERT INTO interview_responses (
+                    response_id, session_id, question_id, question_order,
+                    question_text, video_url, retake_number, answered_at, processing_status
+                ) VALUES (
+                    :response_id, :session_id, :question_id,
+                    COALESCE((SELECT MAX(question_order) FROM interview_responses WHERE session_id = :session_id), 0) + 1,
+                    :question_text, :video_url, 1, NOW(), 'pending'
+                )
+            """).bindparams(
+                bindparam("response_id", type_=pgUUID(as_uuid=True)),
+                bindparam("session_id", type_=pgUUID(as_uuid=True)),
+            ),
+            {
+                "response_id": UUID(response_id),
+                "session_id": session_id,
+                "question_id": question_id,
+                "question_text": question_text,
+                "video_url": video_url_db,
+            }
+        )
     await session.commit()
     
     # Queue processing task (using BackgroundTasks for MVP)
@@ -858,7 +851,7 @@ async def get_processing_status(
     """
     Get processing status for all responses in a session.
     
-    Returns transcript and evaluation results when available.
+    Returns the transcript when available. Grading is never part of it.
     """
     session_result = await session.execute(
         text("""
@@ -881,8 +874,7 @@ async def get_processing_status(
         text("""
             SELECT 
                 response_id, question_id, question_order, question_text,
-                video_url, transcript, ai_score, ai_feedback, answered_at,
-                processing_status
+                video_url, transcript, ai_score IS NOT NULL, processing_status
             FROM interview_responses
             WHERE session_id = :sid
             ORDER BY question_order
@@ -899,9 +891,9 @@ async def get_processing_status(
     completed_count = 0
     
     for row in rows:
-        derived_status = row[9]
+        derived_status = row[7]
         if not derived_status:
-            if row[6] is not None:
+            if row[6]:
                 derived_status = "completed"
             elif row[5]:
                 derived_status = "processing"
@@ -915,22 +907,13 @@ async def get_processing_status(
         elif derived_status == "completed":
             completed_count += 1
 
-        ai_feedback_raw = row[7]
-        feedback_text = _parse_feedback_value(ai_feedback_raw)
-        criteria_scores = None
-        if isinstance(ai_feedback_raw, dict):
-            criteria_scores = ai_feedback_raw.get("criteria_scores")
-
         responses.append({
             "response_id": str(row[0]),
             "question_id": row[1],
             "question_order": row[2],
             "question_text": row[3],
-            "video_url": row[4],
+            "video_url": sign_media(row[4]),
             "transcript": row[5],
-            "score": float(row[6]) if row[6] is not None else None,
-            "feedback": feedback_text,
-            "criteria_scores": criteria_scores,
             "status": derived_status,
         })
     
@@ -950,7 +933,7 @@ async def get_processing_status(
     )
 
 
-@router.post("/integrity-event", response_model=InterviewIntegrityEventResponse)
+@router.post("/integrity-event", response_model=InterviewIntegrityEventResponse, dependencies=[Depends(require_consent)])
 async def report_interview_integrity_event(
     request: InterviewIntegrityEventRequest,
     candidate: CurrentCandidate,
@@ -1310,9 +1293,15 @@ async def complete_interview_session(
     if not row:
         raise HTTPException(status_code=404, detail="Session not found or doesn't belong to candidate")
     
-    application_id = row["application_id"]
-    group_id = row["group_id"]
     interview_type = row["interview_type"]
+    shut = await session.execute(
+        text(
+            "SELECT 1 FROM candidate_pipeline_progress WHERE session_id = :sid AND grading_status = 'not_completed'"
+        ).bindparams(bindparam("sid", type_=pgUUID(as_uuid=True))),
+        {"sid": UUID(request.session_id)},
+    )
+    if shut.first():
+        raise HTTPException(status_code=400, detail="This stage is closed")
     
     # Update session status
     await session.execute(
@@ -1326,73 +1315,9 @@ async def complete_interview_session(
         {"sid": UUID(request.session_id)}
     )
     
-    # Map backend interview types to pipeline stage types
-    stage_type = 'ai_interview' if interview_type == 'recorded' else 'live_interview'
-    
-    # Update candidate pipeline progress for this stage
-    await session.execute(
-        text("""
-            UPDATE candidate_pipeline_progress
-            SET status = 'completed',
-                completed_at = NOW(),
-                session_id = :sid,
-                session_type = :session_type
-            WHERE application_id = :application_id
-              AND stage_id IN (
-                  SELECT gps.stage_id
-                  FROM group_pipeline_stages gps
-                  WHERE gps.group_id = :group_id
-                    AND gps.stage_type = :stage_type
-              )
-        """).bindparams(
-            bindparam("sid", type_=pgUUID(as_uuid=True)),
-            bindparam("application_id", type_=pgUUID(as_uuid=True)),
-            bindparam("group_id", type_=pgUUID(as_uuid=True)),
-            bindparam("session_type", type_=String),
-            bindparam("stage_type", type_=String),
-        ),
-        {
-            "sid": UUID(request.session_id),
-            "application_id": application_id,
-            "group_id": group_id,
-            "session_type": stage_type,
-            "stage_type": stage_type
-        }
-    )
+    # totals wait until every answer is resolved, so this may only mark it as grading
+    await results.record_interview(session, UUID(request.session_id))
 
-    # Sync score: read avg ai_score already processed (may be partial if worker is still running)
-    score_res = await session.execute(
-        text("SELECT AVG(ai_score) FROM interview_responses WHERE session_id = :sid"),
-        {"sid": request.session_id}
-    )
-    avg_score = score_res.scalar()
-    if avg_score is not None:
-        await session.execute(
-            text("UPDATE ongoing_interviews SET overall_score = :s WHERE session_id = :sid"),
-            {"s": float(avg_score), "sid": request.session_id}
-        )
-        await session.execute(
-            text("""
-                UPDATE candidate_pipeline_progress
-                SET score = :s
-                WHERE application_id = :application_id
-                  AND stage_id IN (
-                      SELECT stage_id FROM group_pipeline_stages
-                      WHERE group_id = :group_id AND stage_type = :stage_type
-                  )
-            """).bindparams(
-                bindparam("application_id", type_=pgUUID(as_uuid=True)),
-                bindparam("group_id", type_=pgUUID(as_uuid=True)),
-                bindparam("stage_type", type_=String),
-            ),
-            {
-                "s": float(avg_score),
-                "application_id": application_id,
-                "group_id": group_id,
-                "stage_type": stage_type,
-            }
-        )
-    
     # --- Trigger Recruiter Notification ---
     # Fetch recruiter ID and candidate info
     recruiter_res = await session.execute(
@@ -1447,3 +1372,38 @@ async def complete_interview_session(
         status="completed",
         message="Interview session completed successfully.",
     )
+
+
+async def regrade_interview_session(session_id: UUID) -> None:
+    """Run the answers that have no score again, then total up."""
+    import asyncio
+
+    from app.db.session import async_session_factory
+    from app.models import AIInterviewConfig, OngoingInterview
+    from worker.tasks.video import process_video_logic
+
+    async with async_session_factory() as db:
+        attempt = await db.get(OngoingInterview, session_id)
+        if attempt is None:
+            return
+        config = await db.get(AIInterviewConfig, attempt.config_id)
+        answers = [a for a in await results.latest_answers(db, session_id) if a.ai_score is None]
+    questions = config.questions if config else {}
+    for answer in answers:
+        about = (questions, answer.question_id, answer.question_text)
+        try:
+            await asyncio.to_thread(
+                process_video_logic,
+                response_id=str(answer.response_id),
+                video_url=f"{settings.BACKEND_URL}{answer.video_url}",
+                question_text=answer.question_text,
+                reference_answer=_resolve_reference_answer(*about),
+                rubric=_resolve_rubric(*about),
+                rubric_checks=_resolve_rubric_checks(*about),
+            )
+        except Exception as exc:
+            # the failure is already saved with the answer
+            print(f"regrade failed for response {answer.response_id}: {type(exc).__name__}")
+    async with async_session_factory() as db:
+        await results.record_interview(db, session_id)
+        await db.commit()

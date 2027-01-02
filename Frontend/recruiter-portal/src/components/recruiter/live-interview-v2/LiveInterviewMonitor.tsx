@@ -288,7 +288,7 @@ export function LiveInterviewMonitor({ groupId, groupName, onClose, onViewResult
 
   if (isLoading) {
     return (
-      <div className="fixed inset-0 z-50 bg-gray-950/95 flex items-center justify-center">
+      <div className="fixed inset-0 z-50 bg-gray-950 flex items-center justify-center pl-20">
         <div className="flex flex-col items-center gap-3 text-white">
           <Activity className="w-8 h-8 animate-pulse text-blue-400" />
           <p className="text-sm text-gray-400">Connecting to session monitor...</p>
@@ -302,7 +302,7 @@ export function LiveInterviewMonitor({ groupId, groupName, onClose, onViewResult
     : null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-gray-950/98 flex flex-col font-mono">
+    <div className="fixed inset-0 z-50 bg-gray-950 flex flex-col pl-20 font-mono">
       {/* ── Header ── */}
       <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800 bg-gray-900/80">
         <div className="flex items-center gap-3">
@@ -389,10 +389,10 @@ export function LiveInterviewMonitor({ groupId, groupName, onClose, onViewResult
               >
                 {/* Session row header */}
                 <button
-                  className="w-full flex items-center gap-4 px-5 py-3.5 hover:bg-gray-800/50 transition-colors text-left"
+                  className="w-full flex flex-wrap items-center gap-4 px-5 py-3.5 hover:bg-gray-800/50 transition-colors text-left"
                   onClick={() => setExpandedSession(isExpanded ? null : session.session_id)}
                 >
-                  <div className="flex-1 flex items-center gap-3 min-w-0">
+                  <div className="flex-1 flex flex-wrap items-center gap-3 min-w-0">
                     <StateBadge state={session.state} judgeStatus={session.judge_status} />
                     <span className="text-sm text-white font-medium truncate">
                       {session.candidate_name}
@@ -407,7 +407,7 @@ export function LiveInterviewMonitor({ groupId, groupName, onClose, onViewResult
                     )}
                   </div>
 
-                  <div className="flex items-center gap-4 text-xs text-gray-500 flex-shrink-0">
+                  <div className="flex flex-wrap items-center gap-4 text-xs text-gray-500">
                     {session.transcript_turns > 0 && (
                       <span className="flex items-center gap-1">
                         <MessageSquare className="w-3 h-3" />

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { X, ChevronLeft, Download, AlertTriangle, ThumbsUp, ThumbsDown, Flag, MessageCircle, Video } from 'lucide-react';
+import { X, ChevronLeft, Download, AlertTriangle, ThumbsUp, Flag, MessageCircle, Video } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useAIInterviewResult } from '../../../hooks/interviews/useInterviews';
 
@@ -8,7 +8,6 @@ interface TranscriptSegment {
   timestamp: string;
   speaker: 'AI' | 'Candidate';
   text: string;
-  sentiment: 'positive' | 'neutral' | 'negative';
   flagged: boolean;
   accordionData?: { score?: number; feedback?: string; criteriaScores?: any[] };
 }
@@ -123,7 +122,6 @@ export function ModuleDetailAIInterview({
           timestamp: q.duration || '',
           speaker: 'AI' as const,
           text: q.question || '',
-          sentiment: 'neutral' as const,
           flagged: false,
         },
         {
@@ -131,7 +129,6 @@ export function ModuleDetailAIInterview({
           timestamp: q.duration || '',
           speaker: 'Candidate' as const,
           text: q.transcript || 'No transcript recorded.',
-          sentiment: 'neutral' as const,
           flagged: false,
           accordionData: {
             score: q.score,
@@ -143,17 +140,6 @@ export function ModuleDetailAIInterview({
     : ((interviewResult as any)?.transcript || []);
   const integrityFlags: IntegrityFlag[] = (interviewResult as any)?.integrityFlags || [];
   const performanceMetrics: any[] = (interviewResult as any)?.performanceMetrics || [];
-
-  const getSentimentColor = (sentiment: string) => {
-    switch (sentiment) {
-      case 'positive':
-        return 'bg-[#dcfce7] border-[#86efac]';
-      case 'negative':
-        return 'bg-[#fef2f2] border-[#fecaca]';
-      default:
-        return 'bg-[#f9fafb] border-[#e5e7eb]';
-    }
-  };
 
   const getSeverityColor = (severity: string) => {
     switch (severity) {
@@ -217,53 +203,6 @@ export function ModuleDetailAIInterview({
                 </div>
               </div>
 
-              {/* Sentiment Timeline */}
-              <div className="bg-white border border-[#e5e7eb] rounded-[12px] p-4 mb-4">
-                <div className="flex items-center gap-2 mb-3">
-                  <MessageCircle size={16} className="text-[#6366f1]" />
-                  <h4 className="font-['Arimo',sans-serif] text-[14px] text-[#111827]">
-                    Sentiment Timeline
-                  </h4>
-                </div>
-                <div className="flex items-center gap-1 h-[24px]">
-                  {transcript.filter(t => t.speaker === 'Candidate').map((segment, index) => (
-                    <div
-                      key={index}
-                      className={`flex-1 h-full rounded-[2px] cursor-pointer transition-all hover:opacity-80 ${segment.sentiment === 'positive'
-                        ? 'bg-[#10b981]'
-                        : segment.sentiment === 'negative'
-                          ? 'bg-[#ef4444]'
-                          : 'bg-[#6b7280]'
-                        }`}
-                      onClick={() => setSelectedSegment(segment.id)}
-                      title={segment.timestamp}
-                    />
-                  ))}
-                </div>
-                <div className="flex items-center justify-between mt-2">
-                  <div className="flex items-center gap-4">
-                    <div className="flex items-center gap-1">
-                      <div className="w-[12px] h-[12px] bg-[#10b981] rounded-[2px]" />
-                      <span className="font-['Arimo',sans-serif] text-[11px] text-[#6b7280]">
-                        Positive
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <div className="w-[12px] h-[12px] bg-[#6b7280] rounded-[2px]" />
-                      <span className="font-['Arimo',sans-serif] text-[11px] text-[#6b7280]">
-                        Neutral
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <div className="w-[12px] h-[12px] bg-[#ef4444] rounded-[2px]" />
-                      <span className="font-['Arimo',sans-serif] text-[11px] text-[#6b7280]">
-                        Negative
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
               {/* Transcript Messages */}
               <div className="space-y-3">
                 {transcript.map((segment) => (
@@ -271,7 +210,7 @@ export function ModuleDetailAIInterview({
                     key={segment.id}
                     className={`border rounded-[12px] p-4 transition-all ${segment.flagged
                       ? 'border-[#fecaca] bg-[#fef2f2]'
-                      : getSentimentColor(segment.sentiment)
+                      : 'bg-[#f9fafb] border-[#e5e7eb]'
                       } ${selectedSegment === segment.id ? 'ring-2 ring-[#6366f1]' : ''
                       }`}
                   >
@@ -307,24 +246,6 @@ export function ModuleDetailAIInterview({
                         </p>
                         {segment.speaker === 'Candidate' && (
                           <>
-                            <div className="flex items-center gap-2 mt-2">
-                              {segment.sentiment === 'positive' && (
-                                <div className="flex items-center gap-1">
-                                  <ThumbsUp size={12} className="text-[#10b981]" />
-                                  <span className="font-['Arimo',sans-serif] text-[11px] text-[#10b981]">
-                                    Confident
-                                  </span>
-                                </div>
-                              )}
-                              {segment.sentiment === 'negative' && (
-                                <div className="flex items-center gap-1">
-                                  <ThumbsDown size={12} className="text-[#ef4444]" />
-                                  <span className="font-['Arimo',sans-serif] text-[11px] text-[#ef4444]">
-                                    Hesitant
-                                  </span>
-                                </div>
-                              )}
-                            </div>
                             {segment.accordionData && (
                               <InterviewAccordion
                                 score={segment.accordionData.score}

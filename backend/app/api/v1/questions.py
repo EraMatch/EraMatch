@@ -10,8 +10,17 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from app.api.deps import DbSession, RecruiterUser
+from app.core.ai_service import ai_service_headers
 from app.core.config import settings
-from app.schemas.questions import QuestionBankCreateRequest, QuestionBankResponseItem
+from app.schemas.questions import (
+    GenerateRequest,
+    PlanRequest,
+    QuestionBankCreateRequest,
+    QuestionBankResponseItem,
+    RegenerateRequest,
+)
+from app.services.question_checks import blocking, issue, normalize_type
+from app.services.question_generation import MAX_QUESTIONS, build_plan, job_skills
 from app.services.questions import QuestionService
 
 router = APIRouter(tags=["Questions"])
@@ -299,6 +308,83 @@ async def create_question_bank(
     return await svc.create_question(request_data)
 
 
+@router.post("/bank/plan")
+async def plan_bank_questions(request: PlanRequest, session: DbSession, current_user: RecruiterUser):
+    """Coverage plan from the job: skill x level x type, counts are editable."""
+    position = await QuestionService(session, current_user).get_position(request.position_id)
+    skills = job_skills(position.required_skills)
+    if not skills:
+        raise HTTPException(status_code=422, detail="This position has no required skills yet")
+    return {
+        "position_id": str(position.id),
+        "max_questions": MAX_QUESTIONS,
+        "cells": build_plan(skills, request.types, request.levels, request.language, request.code_language),
+    }
+
+
+@router.post("/bank/generate", status_code=202)
+async def generate_bank_questions(request: GenerateRequest, session: DbSession, current_user: RecruiterUser):
+    position = await QuestionService(session, current_user).get_position(request.position_id)
+    items = [
+        {"cell": cell.model_dump(exclude={"count"}), "status": "pending"}
+        for cell in request.cells
+        for _ in range(cell.count)
+    ]
+    if not 1 <= len(items) <= MAX_QUESTIONS:
+        raise HTTPException(status_code=422, detail=f"Ask for 1 to {MAX_QUESTIONS} questions")
+    user_id, org_id = _resolve_current_user_ids(current_user)
+    job = QuestionImportJob(
+        organization_id=org_id,
+        created_by_user_id=user_id,
+        status="pending",
+        import_type="plan",
+        source_filename=position.job_title[:255],
+        draft_questions=items,
+    )
+    session.add(job)
+    await session.commit()
+    generate_from_plan.delay(str(job.id), str(position.id))
+    return {"job_id": str(job.id), "total": len(items)}
+
+
+@router.get("/bank/generation/{job_id}")
+async def get_generation_job(job_id: UUID, session: DbSession, current_user: RecruiterUser):
+    job = await session.get(QuestionImportJob, job_id)
+    if not job or job.organization_id != current_user.organization_id or job.import_type != "plan":
+        raise HTTPException(status_code=404, detail="Generation job not found")
+    return {
+        "job_id": str(job.id),
+        "status": job.status,
+        "error": job.error_message,
+        "items": job.draft_questions or [],
+    }
+
+
+@router.put("/bank/{question_id}", response_model=QuestionBankResponseItem)
+async def update_question_bank(
+    question_id: UUID,
+    request_data: QuestionBankCreateRequest,
+    session: DbSession,
+    current_user: RecruiterUser,
+):
+    return await QuestionService(session, current_user).update_question(question_id, request_data)
+
+
+@router.post("/bank/{question_id}/approve", response_model=QuestionBankResponseItem)
+async def approve_question_bank(question_id: UUID, session: DbSession, current_user: RecruiterUser):
+    return await QuestionService(session, current_user).approve_question(question_id)
+
+
+@router.post("/bank/{question_id}/regenerate", response_model=QuestionBankResponseItem)
+async def regenerate_question_bank(
+    question_id: UUID,
+    request: RegenerateRequest,
+    session: DbSession,
+    current_user: RecruiterUser,
+):
+    return await QuestionService(session, current_user).regenerate_question(question_id, request.note)
+
+
 @router.post("/bank/{question_id}/favorite", response_model=FavoriteResponse)
 async def toggle_question_favorite(
     question_id: UUID,
@@ -404,7 +490,7 @@ from app.schemas.question_import import (
     ImportApproveRequest,
     ImportApproveResponse,
 )
-from worker.tasks.question_import import run_question_import
+from worker.tasks.question_import import generate_from_plan, run_question_import
 
 MAX_IMPORT_FILE_SIZE = 5 * 1024 * 1024
 MAX_PDF_PAGES = 20
@@ -559,6 +645,7 @@ def _resolve_current_user_ids(current_user: RecruiterUser) -> tuple[UUID, UUID]:
 
 @router.post("/import/preflight", response_model=ImportPreflightResponse)
 async def preflight_question_import(
+    current_user: RecruiterUser,
     file: UploadFile = File(...),
     chunk_page_size: int = Form(MAX_PDF_PAGES),
 ):
@@ -613,6 +700,7 @@ async def preflight_question_import(
 
 @router.post("/import/spreadsheet/preflight", response_model=SpreadsheetMappingPreflightResponse)
 async def preflight_spreadsheet_mapping(
+    current_user: RecruiterUser,
     file: UploadFile = File(...),
     sheet_name: str = Form(""),
 ):
@@ -868,6 +956,7 @@ async def list_import_jobs(
     result = await session.execute(
         select(QuestionImportJob)
         .where(QuestionImportJob.organization_id == current_user.organization_id)
+        .where(QuestionImportJob.import_type != "plan")
         .order_by(QuestionImportJob.created_at.desc())
     )
     jobs = result.scalars().all()
@@ -1023,7 +1112,7 @@ async def refine_import_question(
 
     try:
         async with httpx.AsyncClient(timeout=90.0) as client:
-            resp = await client.post(f"{settings.AI_SERVICE_URL}/question-import/refine-question", json=ai_payload)
+            resp = await client.post(f"{settings.AI_SERVICE_URL}/question-import/refine-question", json=ai_payload, headers=ai_service_headers(job.organization_id))
         if resp.status_code >= 400:
             try:
                 detail = resp.json().get("detail")
@@ -1064,11 +1153,11 @@ async def approve_import_questions(
         raise HTTPException(status_code=404, detail="Import job not found")
 
     diff_map = {"Easy": 1, "Medium": 2, "Hard": 3}
-    type_map = {"mcq": "mcq", "essay": "essay", "code": "code"}
+    svc = QuestionService(session, current_user)
 
     imported = 0
     for dq in request.questions:
-        q_type = type_map.get(dq.type, "essay")
+        q_type = normalize_type(dq.type)
         config: dict = {
             "evidence": dq.evidence,
             "reference_answer": dq.reference_answer,
@@ -1094,30 +1183,50 @@ async def approve_import_questions(
                 correct_answer = {"answer": dq.correct_answer}
         elif q_type == "essay":
             config["max_words"] = dq.max_words or 500
-        elif q_type == "code":
+        else:
             config["language"] = "python"
 
-        new_q = QuestionBank(
-            organization_id=current_org_id,
-            question_type=q_type,
-            question_text=dq.text,
-            question_config=config,
-            correct_answer=correct_answer,
-            category=dq.category or "Uncategorized",
-            difficulty=diff_map.get(dq.difficulty, 2),
-            tags=dq.tags or [],
-            points=10,
-            created_by_user_id=current_user_id,
-            is_base_question=True,
-        )
-        session.add(new_q)
-        imported += 1
-
+        original = None
         if dq.original_question_id:
-            old_q = session.get(QuestionBank, dq.original_question_id)
-            if old_q and not old_q.is_deleted:
-                old_q.is_deleted = True
-                session.add(old_q)
+            original = await session.get(QuestionBank, dq.original_question_id)
+            if not original or original.organization_id != current_org_id or original.is_deleted:
+                original = None
+
+        columns = {
+            "question_type": q_type,
+            "question_text": dq.text,
+            "question_config": {**(original.question_config or {}), **config} if original else config,
+            "correct_answer": correct_answer or (original.correct_answer if original else None),
+            "category": (dq.category or "Uncategorized")[:50],
+            "difficulty": diff_map.get(dq.difficulty, 2),
+            "tags": dq.tags or [],
+        }
+        checks = await svc.check_columns(columns, exclude=original.id if original else None)
+        if dq.needs_review and dq.critic_feedback:
+            checks.append(issue("critic", dq.critic_feedback, "warning"))
+
+        if original:
+            if original.status == "approved" and blocking(checks):
+                continue
+            svc.keep_version(original)
+            for name, value in columns.items():
+                setattr(original, name, value)
+            original.checks = checks
+            session.add(original)
+        else:
+            session.add(
+                QuestionBank(
+                    organization_id=current_org_id,
+                    points=10,
+                    created_by_user_id=current_user_id,
+                    is_base_question=True,
+                    status="draft",
+                    checks=checks,
+                    **columns,
+                )
+            )
+        await session.flush()
+        imported += 1
 
     # Update job counters
     job.total_approved = imported
@@ -1130,7 +1239,7 @@ async def approve_import_questions(
     return ImportApproveResponse(
         imported_count=imported,
         skipped_count=skipped,
-        message=f"Successfully imported {imported} question(s) into the bank.",
+        message=f"Added {imported} question(s) to the bank. New ones are drafts until approved.",
     )
 
 

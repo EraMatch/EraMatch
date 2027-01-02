@@ -8,7 +8,9 @@ from sqlmodel import select
 from sqlalchemy import text, bindparam
 from sqlalchemy.dialects.postgresql import UUID as pgUUID
 
+from app.core.actor import person_id
 from app.api.deps import DbSession, RecruiterUser
+from app.services import results
 from app.services import RecruiterService
 from app.schemas import (
     ProjectCreate,
@@ -375,6 +377,7 @@ async def generate_position_keywords(
     Called automatically when the technical recruiter approves QAG questions.
     """
     import httpx
+    from app.core.ai_service import ai_service_headers
     from app.core.config import settings
 
     service = RecruiterService(session, current_user)
@@ -390,7 +393,7 @@ async def generate_position_keywords(
 
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(ai_url, json=payload)
+            resp = await client.post(ai_url, json=payload, headers=ai_service_headers(current_user.organization_id))
             resp.raise_for_status()
             kw_response = resp.json()
     except Exception as exc:
@@ -588,31 +591,10 @@ async def reset_application_assessment_trial(
         )
         sessions_deleted = int(sessions_delete_res.rowcount or 0)
 
-    progress_reset_res = await session.execute(
-        text(
-            """
-            UPDATE candidate_pipeline_progress cpp
-            SET status = 'unlocked',
-                session_id = NULL,
-                score = NULL,
-                max_score = NULL,
-                passed = NULL,
-                unlocked_at = NOW(),
-                started_at = NULL,
-                completed_at = NULL
-            WHERE cpp.application_id = :application_id
-              AND cpp.stage_id IN (
-                SELECT gps.stage_id
-                FROM group_pipeline_stages gps
-                WHERE gps.stage_type = 'assessment'
-              )
-            """
-        ).bindparams(
-            bindparam("application_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {"application_id": application_id},
-    )
-    progress_reset = int(progress_reset_res.rowcount or 0)
+    try:
+        progress_reset = await results.reset_attempt(session, current_user, application_id, "assessment")
+    except results.ResultsError as error:
+        raise HTTPException(status_code=400, detail=error.message)
 
     await session.commit()
 
@@ -837,7 +819,7 @@ async def upload_candidates_files(
         job = GitHubAnalysisJob(
             organization_id=current_user.organization_id,
             candidate_id=profile.id,
-            created_by_user_id=current_user.id,
+            created_by_user_id=person_id(current_user),
             status="pending",
             github_url=github_url,
         )

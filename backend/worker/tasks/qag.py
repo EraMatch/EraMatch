@@ -19,6 +19,7 @@ from app.models import (
 )
 from app.services.prescore import PreScoreService
 from worker.celery_app import celery_app
+from worker.jobs import run_once
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +35,9 @@ async def _run_prescore_async(
     github_analysis_data, jd_critic_result,
     profile_embedding=None, jd_embedding=None,
     position_experience_level=None, position_education_level=None, jd_keywords=None,
+    organization_id=None,
 ):
-    scorer = PreScoreService()
+    scorer = PreScoreService(organization_id)
     return await asyncio.wait_for(
         scorer.score_candidate_prescore(
             job_title=job_title,
@@ -178,6 +180,7 @@ def _heuristic_prescore(position, cv, gh):
     soft_time_limit=3600, # 1-hour overall soft limit
     time_limit=3900,      # Hard kill at 65 minutes
 )
+@run_once(QAGProcessingJob)
 def recompute_position_prescores(self, position_id: str, organization_id: str, user_id: str, job_id: str):
     """
     Background task to evaluate all candidates for a given position
@@ -255,6 +258,7 @@ def recompute_position_prescores(self, position_id: str, organization_id: str, u
                 try:
                     prescore = asyncio.run(
                         _run_prescore_async(
+                            organization_id=position.organization_id,
                             job_title=position.job_title,
                             job_description=position.job_description,
                             required_skills=position.required_skills if isinstance(position.required_skills, list) else [],
@@ -344,6 +348,7 @@ def recompute_position_prescores(self, position_id: str, organization_id: str, u
     soft_time_limit=600,
     time_limit=660,
 )
+@run_once(QAGProcessingJob)
 def generate_position_qag(self, position_id: str, job_id: str):
     """Background task to generate QAG questions for a position."""
     logger.info("[QAG] Starting generation for position_id=%s, job_id=%s", position_id, job_id)
@@ -361,7 +366,7 @@ def generate_position_qag(self, position_id: str, job_id: str):
             return
             
         try:
-            scorer = PreScoreService()
+            scorer = PreScoreService(position.organization_id)
             
             async def _run():
                 return await scorer.run_position_jd_critic(

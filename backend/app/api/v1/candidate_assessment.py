@@ -5,7 +5,7 @@ Handles the technical assessment flow:
 - Get assessment config (questions)
 - Start assessment session (select questions per section, create snapshots)
 - Save individual answers (auto-grade MCQ)
-- Run code (via Judge0 CE)
+- Run code (in an isolated sandbox)
 - Submit final assessment
 
 Tables used (actual DB schema on gcdvpmqmwagusenewrie):
@@ -26,20 +26,23 @@ from datetime import datetime, timezone
 import os
 from uuid import UUID, uuid4
 import asyncio
-import subprocess
-import tempfile
 import time as time_module
-import httpx
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel, Field
 from fastapi import UploadFile, File, Form
-from sqlalchemy import text, bindparam
+from sqlalchemy import select, text, bindparam
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import UUID as pgUUID, JSONB
+from app.schemas.candidate_questions import CandidateQuestion, CandidateSection
+from app.api.v1.consent import require_consent
 from app.api.deps import CurrentCandidate, DbSession
+from app.models import CandidateStageProgress
+from app.services import results
 from app.core.config import settings
 from app.core.integrity_metrics import integrity_metrics
+from app.services.grading import assessment as essay_grading
 from app.db.session import async_session_factory
+from app.services import code_runner
 
 
 logger = logging.getLogger(__name__)
@@ -54,6 +57,8 @@ from app.core.integrity import (
 
 router = APIRouter(prefix="/assessment", tags=["Candidate Assessment"])
 
+CODE_RUNNER_UNAVAILABLE = "Code runner is unavailable right now. Your attempt was not counted."
+
 
 # =============================================================================
 # SCHEMAS
@@ -66,7 +71,7 @@ class AssessmentConfigResponse(BaseModel):
     instructions: str | None
     duration_minutes: int
     passing_score: float
-    sections: list[dict]
+    sections: list[CandidateSection]
     stage_id: str          # group_pipeline_stages.stage_id
 
 
@@ -80,7 +85,7 @@ class StartAssessmentRequest(BaseModel):
 class StartAssessmentResponse(BaseModel):
     """Response after starting session."""
     session_id: str
-    questions: list[dict]
+    questions: list[CandidateQuestion]
     duration_minutes: int
     started_at: str
     message: str
@@ -99,8 +104,6 @@ class SaveAnswerRequest(BaseModel):
 class SaveAnswerResponse(BaseModel):
     """Response after saving answer."""
     answer_id: str
-    is_correct: bool | None = None
-    points_earned: float | None = None
     message: str
 
 
@@ -128,10 +131,6 @@ class SubmitAssessmentRequest(BaseModel):
 
 class SubmitAssessmentResponse(BaseModel):
     """Response after submitting assessment."""
-    total_score: float
-    max_score: int
-    percentage: float
-    passed: bool
     message: str
 
 
@@ -341,6 +340,15 @@ def _normalize_github_question(raw: dict, order: int) -> dict | None:
 # ENDPOINTS
 # =============================================================================
 
+def _as_sent(current, snapshot: dict) -> dict:
+    """type, answer and points from the assigned snapshot when it has them."""
+    merged = dict(current)
+    for key in ("question_type", "correct_answer", "points"):
+        if snapshot.get(key):
+            merged[key] = snapshot[key]
+    return merged
+
+
 @router.get("/config", response_model=AssessmentConfigResponse)
 async def get_assessment_config(
     candidate: CurrentCandidate,
@@ -460,56 +468,18 @@ async def get_assessment_config(
             raise HTTPException(status_code=400, detail="Assessment already completed")
 
         if fallback_row.get("progress_id") is None:
-            await session.execute(
-                text("""
-                    INSERT INTO candidate_pipeline_progress (
-                        progress_id,
-                        application_id,
-                        stage_id,
-                        status,
-                        session_type,
-                        unlocked_at,
-                        started_at
-                    ) VALUES (
-                        :progress_id,
-                        :application_id,
-                        :stage_id,
-                        'in_progress',
-                        'assessment',
-                        :now_ts,
-                        :now_ts
-                    )
-                """).bindparams(
-                    bindparam("progress_id", type_=pgUUID(as_uuid=True)),
-                    bindparam("application_id", type_=pgUUID(as_uuid=True)),
-                    bindparam("stage_id", type_=pgUUID(as_uuid=True)),
-                ),
-                {
-                    "progress_id": uuid4(),
-                    "application_id": fallback_row["application_id"],
-                    "stage_id": fallback_row["stage_id"],
-                    "now_ts": now,
-                },
+            session.add(
+                CandidateStageProgress(
+                    application_id=fallback_row["application_id"],
+                    stage_id=fallback_row["stage_id"],
+                    status="unlocked",
+                )
             )
-            await session.commit()
-        elif existing_status in {"locked", "not_started", "unlocked", ""}:
-            await session.execute(
-                text("""
-                    UPDATE candidate_pipeline_progress
-                    SET status = 'in_progress',
-                        session_type = 'assessment',
-                        unlocked_at = COALESCE(unlocked_at, :now_ts),
-                        started_at = COALESCE(started_at, :now_ts)
-                    WHERE progress_id = :progress_id
-                """).bindparams(
-                    bindparam("progress_id", type_=pgUUID(as_uuid=True)),
-                ),
-                {
-                    "progress_id": fallback_row["progress_id"],
-                    "now_ts": now,
-                },
-            )
-            await session.commit()
+            await session.flush()
+        await results.mark_started(
+            session, fallback_row["application_id"], fallback_row["stage_id"], session_type="assessment"
+        )
+        await session.commit()
 
         row = {
             "assessment_id": fallback_row["assessment_id"],
@@ -582,7 +552,7 @@ async def get_assessment_config(
                         SELECT sqp.pool_entry_id, sqp.question_id,
                                qb.question_type, qb.question_text, qb.question_config, qb.points
                         FROM section_question_pool sqp
-                        JOIN question_bank qb ON qb.question_id = sqp.question_id AND qb.is_deleted = false
+                        JOIN question_bank qb ON qb.question_id = sqp.question_id AND qb.is_deleted = false AND qb.status = 'approved'
                         WHERE sqp.section_id = :section_id
                           AND sqp.is_active = true
                         ORDER BY sqp.variant_order
@@ -620,7 +590,7 @@ async def get_assessment_config(
     )
 
 
-@router.post("/start", response_model=StartAssessmentResponse)
+@router.post("/start", response_model=StartAssessmentResponse, dependencies=[Depends(require_consent)])
 async def start_assessment_session(
     request: StartAssessmentRequest,
     candidate: CurrentCandidate,
@@ -634,7 +604,7 @@ async def start_assessment_session(
     return await _start_assessment_session_impl(request, candidate, session)
 
 
-@router.post("/recording", response_model=dict)
+@router.post("/recording", response_model=dict, dependencies=[Depends(require_consent)])
 async def upload_assessment_recording(
     session_id: str = Form(...),
     recording: UploadFile = File(...),
@@ -727,6 +697,13 @@ async def upload_assessment_recording(
     }
 
 
+def _extra_seconds(extended_until: datetime | None) -> int:
+    """Seconds left of the extra time a recruiter gave."""
+    if extended_until is None:
+        return 0
+    return int((extended_until - results.now()).total_seconds())
+
+
 async def _start_assessment_session_impl(
     request: StartAssessmentRequest,
     candidate: CurrentCandidate,
@@ -735,7 +712,8 @@ async def _start_assessment_session_impl(
     # 1. Verify candidate owns this stage
     verify = await session.execute(
         text("""
-            SELECT cpp.progress_id, cpp.status, cpp.session_id, ca.application_id, ca.organization_id
+            SELECT cpp.progress_id, cpp.status, cpp.session_id, cpp.extended_until,
+                   ca.application_id, ca.organization_id
             FROM candidate_pipeline_progress cpp
             JOIN candidate_applications ca
                 ON cpp.application_id = ca.application_id
@@ -885,7 +863,7 @@ async def _start_assessment_session_impl(
 
             # Calculate remaining seconds
             elapsed = (datetime.now(timezone.utc) - started_at.replace(tzinfo=timezone.utc)).total_seconds()
-            remaining = max(0, int(duration_minutes * 60 - elapsed))
+            remaining = max(0, int(duration_minutes * 60 - elapsed), _extra_seconds(progress["extended_until"]))
 
             # Fetch saved answers for this session
             answers_result = await session.execute(
@@ -956,6 +934,36 @@ async def _start_assessment_session_impl(
     sections = sections_result.mappings().all()
 
     session_id = uuid4()
+    # the session row must exist before rows that reference it
+    await session.execute(
+        text("""
+            INSERT INTO ongoing_assessments
+            (session_id, assessment_id, application_id, organization_id,
+             assigned_questions, status, started_at, max_points, browser_info, flag_count)
+            VALUES (
+                :session_id, :assessment_id, :application_id, :organization_id,
+                :assigned_questions, :status, NOW(), :max_points, :browser_info, 0
+            )
+        """).bindparams(
+            bindparam("session_id", type_=pgUUID(as_uuid=True)),
+            bindparam("assessment_id", type_=pgUUID(as_uuid=True)),
+            bindparam("application_id", type_=pgUUID(as_uuid=True)),
+            bindparam("organization_id", type_=pgUUID(as_uuid=True)),
+            bindparam("assigned_questions", type_=JSONB),
+            bindparam("browser_info", type_=JSONB),
+        ),
+        {
+            "session_id": session_id,
+            "assessment_id": UUID(request.assessment_id),
+            "application_id": application_id,
+            "organization_id": org_id,
+            "assigned_questions": {"questions": []},
+            "status": "in_progress",
+            "max_points": 0,
+            "browser_info": request.browser_info,
+        }
+    )
+
     assigned_questions = []
     max_points = 0
     display_order = 0
@@ -968,7 +976,7 @@ async def _start_assessment_session_impl(
                        qb.question_type, qb.question_text, qb.question_config, 
                        qb.correct_answer, qb.points
                 FROM section_question_pool sqp
-                JOIN question_bank qb ON qb.question_id = sqp.question_id AND qb.is_deleted = false
+                JOIN question_bank qb ON qb.question_id = sqp.question_id AND qb.is_deleted = false AND qb.status = 'approved'
                 WHERE sqp.section_id = :section_id
                   AND sqp.is_active = true
                 ORDER BY sqp.variant_order
@@ -1085,7 +1093,7 @@ async def _start_assessment_session_impl(
                     }
                 )
 
-            # Build the question data for the response (WITHOUT correct_answer)
+            # the response schema limits what the candidate receives
             q_data = {
                 "question_id": str(q["question_id"]),
                 "assignment_id": str(assignment_id),
@@ -1096,10 +1104,6 @@ async def _start_assessment_session_impl(
                 "points": q_points,
                 "order": display_order,
             }
-
-            # Strip correct_answer from config sent to candidate
-            if "correct_answer" in q_data["question_config"]:
-                del q_data["question_config"]["correct_answer"]
 
             assigned_questions.append(q_data)
             max_points += q_points
@@ -1217,53 +1221,25 @@ async def _start_assessment_session_impl(
                 )
                 max_points += q_points
 
-    # 5. Create ongoing_assessments record
+    # 5. Store what was assigned on the session
     await session.execute(
         text("""
-            INSERT INTO ongoing_assessments
-            (session_id, assessment_id, application_id, organization_id,
-             assigned_questions, status, started_at, max_points, browser_info)
-            VALUES (
-                :session_id, :assessment_id, :application_id, :organization_id,
-                :assigned_questions, :status, NOW(), :max_points, :browser_info
-            )
+            UPDATE ongoing_assessments
+            SET assigned_questions = :assigned_questions, max_points = :max_points
+            WHERE session_id = :session_id
         """).bindparams(
             bindparam("session_id", type_=pgUUID(as_uuid=True)),
-            bindparam("assessment_id", type_=pgUUID(as_uuid=True)),
-            bindparam("application_id", type_=pgUUID(as_uuid=True)),
-            bindparam("organization_id", type_=pgUUID(as_uuid=True)),
             bindparam("assigned_questions", type_=JSONB),
-            bindparam("browser_info", type_=JSONB),
         ),
         {
             "session_id": session_id,
-            "assessment_id": UUID(request.assessment_id),
-            "application_id": application_id,
-            "organization_id": org_id,
             "assigned_questions": {"questions": assigned_questions},
-            "status": "in_progress",
             "max_points": max_points,
-            "browser_info": request.browser_info,
-        }
+        },
     )
 
     # 6. Update candidate_pipeline_progress to in_progress
-    await session.execute(
-        text("""
-            UPDATE candidate_pipeline_progress
-            SET status = 'in_progress',
-                session_id = :session_id,
-                started_at = NOW()
-            WHERE progress_id = :progress_id
-        """).bindparams(
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-            bindparam("progress_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "session_id": session_id,
-            "progress_id": progress["progress_id"],
-        }
-    )
+    await results.mark_started(session, application_id, UUID(request.stage_id), session_id, "assessment")
 
     await session.commit()
 
@@ -1320,6 +1296,20 @@ async def save_answer(
         {"question_id": UUID(request.question_id)}
     )
     q = question.mappings().first()
+
+    # grade against the copy this candidate was given, the bank may have been edited since
+    sent = await session.execute(
+        text("""
+            SELECT question_snapshot FROM candidate_assigned_questions
+            WHERE session_id = :session_id
+              AND question_snapshot->>'question_id' = :question_id
+            LIMIT 1
+        """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
+        {"session_id": UUID(request.session_id), "question_id": request.question_id},
+    )
+    sent_row = sent.mappings().first()
+    if q and sent_row:
+        q = _as_sent(q, sent_row["question_snapshot"])
 
     q_type = q["question_type"] if q else "essay"
     q_points = q["points"] if q else 10
@@ -1444,8 +1434,6 @@ async def save_answer(
 
     return SaveAnswerResponse(
         answer_id=answer_id,
-        is_correct=is_correct,
-        points_earned=points_earned,
         message="Answer saved successfully.",
     )
 
@@ -1727,7 +1715,7 @@ async def _is_duplicate_integrity_event(
     return res.mappings().first() is not None
 
 
-@router.post("/integrity-event", response_model=IntegrityEventResponse)
+@router.post("/integrity-event", response_model=IntegrityEventResponse, dependencies=[Depends(require_consent)])
 async def report_integrity_event(
     request: IntegrityEventRequest,
     candidate: CurrentCandidate,
@@ -2095,9 +2083,10 @@ async def assessment_heartbeat(
     if oa["started_at"]:
         dur = await session.execute(
             text("""
-                SELECT a.duration_minutes 
+                SELECT a.duration_minutes, cpp.extended_until
                 FROM ongoing_assessments oa
                 JOIN assessments a ON oa.assessment_id = a.assessment_id
+                LEFT JOIN candidate_pipeline_progress cpp ON cpp.session_id = oa.session_id
                 WHERE oa.session_id = :session_id
             """).bindparams(
                 bindparam("session_id", type_=pgUUID(as_uuid=True)),
@@ -2108,7 +2097,8 @@ async def assessment_heartbeat(
         duration_minutes = dur_row["duration_minutes"] if dur_row else 60
         
         elapsed = (datetime.now(timezone.utc) - oa["started_at"].replace(tzinfo=timezone.utc)).total_seconds()
-        remaining_seconds = max(0, int(duration_minutes * 60 - elapsed))
+        extended_until = dur_row["extended_until"] if dur_row else None
+        remaining_seconds = max(0, int(duration_minutes * 60 - elapsed), _extra_seconds(extended_until))
     
     # Get answered count
     count_result = await session.execute(
@@ -2158,100 +2148,32 @@ async def run_code(
     request: RunCodeRequest,
     candidate: CurrentCandidate,
 ):
-    """
-    Execute code locally (for Python and Javascript/Node).
-    Uses subprocess.run via asyncio.to_thread for Windows compatibility
-    (asyncio.create_subprocess_exec raises NotImplementedError on Windows).
-    """
-    import asyncio
-    import subprocess
-    import tempfile
-    import os
-    import time as time_module
-
-    language = request.language.lower()
-
-    # We only securely support Python and JS in this basic local wrapper
-    if language not in ["python", "python3", "javascript", "js", "node"]:
+    """Run the candidate's code once in the sandbox."""
+    if request.language.lower() not in code_runner.LANGUAGES:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported language: {request.language}. Local sandbox only supports python/javascript."
+            detail=f"Unsupported language: {request.language}. Only python/javascript are supported."
         )
 
-    # Determine execution command and file extension
-    if language in ["python", "python3"]:
-        cmd = ["python"]
-        ext = ".py"
-    else:
-        cmd = ["node"]
-        ext = ".js"
+    logger.info("[run-code] lang=%s candidate=%s code_len=%d",
+                request.language, candidate.candidate_id, len(request.code))
 
-    # Write code to a temporary file
-    with tempfile.NamedTemporaryFile(suffix=ext, delete=False, mode="w", encoding="utf-8") as f:
-        f.write(request.code)
-        temp_file_path = f.name
+    result = await asyncio.to_thread(
+        code_runner.run, request.language, request.code, [request.stdin or ""]
+    )
+    if result.status == "sandbox_error":
+        raise HTTPException(status_code=503, detail=CODE_RUNNER_UNAVAILABLE)
 
-    def _run_subprocess():
-        """Blocking subprocess call — runs in a thread."""
-        stdin_data = request.stdin if request.stdin else None
-        start = time_module.perf_counter()
-        try:
-            result = subprocess.run(
-                [*cmd, temp_file_path],
-                input=stdin_data,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            elapsed = round(time_module.perf_counter() - start, 3)
-            return {
-                "stdout": result.stdout or "",
-                "stderr": result.stderr or "",
-                "returncode": result.returncode,
-                "time": str(elapsed),
-                "timed_out": False,
-            }
-        except subprocess.TimeoutExpired:
-            elapsed = round(time_module.perf_counter() - start, 3)
-            return {
-                "stdout": "",
-                "stderr": "Execution timed out (10s limit).",
-                "returncode": -1,
-                "time": str(elapsed),
-                "timed_out": True,
-            }
-
-    logger.info("[run-code] lang=%s candidate=%s code_len=%d", language, candidate.candidate_id, len(request.code))
-
-    try:
-        result = await asyncio.to_thread(_run_subprocess)
-
-        if result["timed_out"]:
-            logger.warning("[run-code] TLE lang=%s candidate=%s", language, candidate.candidate_id)
-            return RunCodeResponse(
-                stdout="",
-                stderr=result["stderr"],
-                compile_output="",
-                status="Time Limit Exceeded",
-                time=result["time"],
-                memory=None,
-            )
-
-        status_desc = "Accepted" if result["returncode"] == 0 else "Runtime Error"
-        logger.info("[run-code] %s lang=%s time=%ss candidate=%s stderr=%s",
-                    status_desc, language, result["time"], candidate.candidate_id,
-                    result["stderr"][:200] if result["stderr"] else "")
-        return RunCodeResponse(
-            stdout=result["stdout"],
-            stderr=result["stderr"],
-            compile_output="",
-            status=status_desc,
-            time=result["time"],
-            memory=None,
-        )
-    finally:
-        if os.path.exists(temp_file_path):
-            os.remove(temp_file_path)
+    out = result.outputs[0]
+    status_desc = {"ok": "Accepted", "timeout": "Time Limit Exceeded"}.get(out.status, "Runtime Error")
+    return RunCodeResponse(
+        stdout=out.output,
+        stderr=out.error,
+        compile_output="",
+        status=status_desc,
+        time=str(out.time_s),
+        memory=None,
+    )
 
 
 
@@ -2349,361 +2271,38 @@ async def run_tests(
         )
 
     # 4. Run code against ALL test cases
-    language = request.language.lower()
-    if language in ["python", "python3"]:
-        ext = ".py"
-        is_python = True
-    elif language in ["javascript", "js", "node"]:
-        ext = ".js"
-        is_python = False
-    else:
+    if request.language.lower() not in code_runner.LANGUAGES:
         raise HTTPException(status_code=400, detail=f"Unsupported language: {request.language}")
 
-    # Create the candidate's code file
-    with tempfile.NamedTemporaryFile(suffix=ext, delete=False, mode="w", encoding="utf-8") as f:
-        f.write(request.code)
-        temp_file_path = f.name
+    logger.info("[run-tests] session=%s question=%s lang=%s tests=%d candidate=%s",
+                request.session_id, request.question_id, request.language, len(test_cases), candidate.candidate_id)
 
-    visible_results = []
-    hidden_passed = 0
-    hidden_total = 0
-    all_passed = True
-
-    def _extract_function_name_python(code: str) -> str | None:
-        """Extract function name from Python code (def function_name(...))."""
-        import re
-        match = re.search(r'def\s+(\w+)\s*\(', code)
-        return match.group(1) if match else None
-
-    def _extract_function_name_js(code: str) -> str | None:
-        """Extract function name from JS code (function name(...) or const name = (...) =>)."""
-        import re
-        # Try function declaration
-        match = re.search(r'function\s+(\w+)\s*\(', code)
-        if match:
-            return match.group(1)
-        # Try arrow function or const
-        match = re.search(r'(?:const|let|var)\s+(\w+)\s*=\s*(?:\([^)]*\)|[^=])\s*=>', code)
-        if match:
-            return match.group(1)
-        return None
-
-    def _run_test_case_py(candidate_code: str, func_name: str, test_input: str, expected: str) -> dict:
-        """Run a single test case for Python - executes code and calls function."""
-        import ast
-        import json
-        import inspect
-
-        start = time_module.perf_counter()
-
-        parsed_input = test_input
-
-        # Indent candidate code so it lives inside a try/except that swallows
-        # EOFError from any input() driver calls in the starter template.
-        indented_code = '\n'.join('    ' + line for line in candidate_code.splitlines())
-
-        # Build judge wrapper with smart argument unpacking
-        judge_code = f'''
-import sys
-import json
-import ast
-import inspect
-
-# Candidate's code (wrapped so driver input() calls don't block the judge)
-try:
-{indented_code}
-except (EOFError, StopIteration):
-    pass  # starter-template driver code consumed; function definition survived
-
-# Parse the test input
-try:
-    test_input = ast.literal_eval({repr(parsed_input)})
-except:
-    test_input = {repr(parsed_input)}
-
-# Get the function
-func = locals().get({repr(func_name)})
-if func is None:
-    print("ERROR:FUNCTION_NOT_FOUND", file=sys.stderr)
-    sys.exit(1)
-
-# Smart argument unpacking:
-# - If input is a dict AND function has multiple params → unpack as kwargs
-# - If input is a list → unpack as positional args
-# - Otherwise → pass as single argument
-try:
-    sig = inspect.signature(func)
-    params = [p for p in sig.parameters.values()
-              if p.default == inspect.Parameter.empty
-              and p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)]
-    param_count = len(params)
-
-    if isinstance(test_input, dict) and param_count > 1:
-        result = func(**test_input)
-    elif isinstance(test_input, list) and param_count > 1:
-        result = func(*test_input)
-    else:
-        result = func(test_input)
-
-    # Convert result to comparable format
-    if isinstance(result, (list, dict)):
-        result_str = json.dumps(result, sort_keys=True)
-        # Use ast.literal_eval for expected (handles Python dict repr with single quotes)
-        expected_val = ast.literal_eval({repr(expected)})
-        expected_str = json.dumps(expected_val, sort_keys=True)
-        print(result_str)
-        sys.exit(0 if result_str == expected_str else 1)
-    else:
-        result_str = str(result)
-        expected_str = {repr(expected)}
-        print(result_str)
-        sys.exit(0 if result_str == expected_str else 1)
-except Exception as e:
-    print(f"ERROR:{{e}}", file=sys.stderr)
-    sys.exit(1)
-'''
-        
-        with tempfile.NamedTemporaryFile(suffix='.py', delete=False, mode='w', encoding='utf-8') as f:
-            f.write(judge_code)
-            judge_path = f.name
-        
-        try:
-            result = subprocess.run(
-                ['python', judge_path],
-                input='',
-                capture_output=True, text=True, timeout=10,
-            )
-            elapsed = round(time_module.perf_counter() - start, 3)
-            
-            stdout = result.stdout.strip()
-            stderr = result.stderr.strip()
-            
-            if 'ERROR:FUNCTION_NOT_FOUND' in stderr:
-                return {
-                    "passed": False,
-                    "actual": "Function not found in your code",
-                    "expected": expected,
-                    "error": stderr,
-                    "time": str(elapsed)
-                }
-            elif result.returncode == 0:
-                return {
-                    "passed": True,
-                    "actual": stdout,
-                    "expected": expected,
-                    "time": str(elapsed)
-                }
-            else:
-                return {
-                    "passed": False,
-                    "actual": stdout if stdout else "Wrong output",
-                    "expected": expected,
-                    "error": stderr if stderr else None,
-                    "time": str(elapsed)
-                }
-        except subprocess.TimeoutExpired:
-            return {
-                "passed": False,
-                "actual": "",
-                "expected": expected,
-                "error": "Time limit exceeded (10s)",
-                "time": "10.0"
-            }
-        finally:
-            if os.path.exists(judge_path):
-                os.remove(judge_path)
-
-    def _run_test_case_js(candidate_code: str, func_name: str, test_input: str, expected: str) -> dict:
-        """Run a single test case for JavaScript - executes code and calls function."""
-        start = time_module.perf_counter()
-        
-        # Build judge wrapper
-        # Pass the test input as a JSON string and parse it in JS
-        judge_code = f'''
-// Candidate's code
-{candidate_code}
-
-// Test input - parse from JSON string
-const test_input_str = {repr(test_input)};
-let test_input;
-try {{
-    test_input = JSON.parse(test_input_str);
-}} catch (e) {{
-    // If JSON parse fails, try evaluating as JS literal
-    try {{
-        test_input = eval(test_input_str);
-    }} catch (e2) {{
-        test_input = test_input_str;
-    }}
-}}
-
-// Get the function
-const func = eval({repr(func_name)});
-if (typeof func !== 'function') {{
-    console.error('ERROR:FUNCTION_NOT_FOUND');
-    process.exit(1);
-}}
-
-try {{
-    let result;
-    if (Array.isArray(test_input)) {{
-        result = func(...test_input);
-    }} else if (typeof test_input === 'object' && test_input !== null) {{
-        result = func({{...test_input}});
-    }} else {{
-        result = func(test_input);
-    }}
-    
-    // Convert result to comparable format
-    const resultStr = JSON.stringify(result);
-    const expectedStr = JSON.stringify(JSON.parse({repr(expected)}));
-    
-    console.log(resultStr);
-    process.exit(resultStr === expectedStr ? 0 : 1);
-}} catch (e) {{
-    console.error('ERROR:' + e.message);
-    process.exit(1);
-}}
-'''
-        
-        with tempfile.NamedTemporaryFile(suffix='.js', delete=False, mode='w', encoding='utf-8') as f:
-            f.write(judge_code)
-            judge_path = f.name
-        
-        try:
-            result = subprocess.run(
-                ['node', judge_path],
-                capture_output=True, text=True, timeout=10,
-            )
-            elapsed = round(time_module.perf_counter() - start, 3)
-            
-            stdout = result.stdout.strip()
-            stderr = result.stderr.strip()
-            
-            if 'ERROR:FUNCTION_NOT_FOUND' in stderr:
-                return {
-                    "passed": False,
-                    "actual": "Function not found in your code",
-                    "expected": expected,
-                    "error": stderr,
-                    "time": str(elapsed)
-                }
-            elif result.returncode == 0:
-                return {
-                    "passed": True,
-                    "actual": stdout,
-                    "expected": expected,
-                    "time": str(elapsed)
-                }
-            else:
-                return {
-                    "passed": False,
-                    "actual": stdout if stdout else "Wrong output",
-                    "expected": expected,
-                    "error": stderr if stderr else None,
-                    "time": str(elapsed)
-                }
-        except subprocess.TimeoutExpired:
-            return {
-                "passed": False,
-                "actual": "",
-                "expected": expected,
-                "error": "Time limit exceeded (10s)",
-                "time": "10.0"
-            }
-        finally:
-            if os.path.exists(judge_path):
-                os.remove(judge_path)
-
-    def _run_simple_stdin(candidate_file: str, stdin_data: str, expected: str) -> dict:
-        """Run code with stdin input (legacy support for simple I/O)."""
-        start = time_module.perf_counter()
-        try:
-            result = subprocess.run(
-                ['python' if is_python else 'node', candidate_file],
-                input=stdin_data,
-                capture_output=True, text=True, timeout=10,
-            )
-            elapsed = round(time_module.perf_counter() - start, 3)
-            return {
-                "passed": result.stdout.strip() == expected,
-                "actual": result.stdout.strip(),
-                "expected": expected,
-                "error": result.stderr if result.stderr else None,
-                "time": str(elapsed)
-            }
-        except subprocess.TimeoutExpired:
-            return {
-                "passed": False,
-                "actual": "",
-                "expected": expected,
-                "error": "Time limit exceeded",
-                "time": "10.0"
-            }
-
-    # Extract function name — prefer stored config, regex only as fallback
-    func_name = q_config.get("function_name") or (
-        _extract_function_name_python(request.code) if is_python
-        else _extract_function_name_js(request.code)
+    grade = await asyncio.to_thread(
+        code_runner.grade_code, request.language, request.code, test_cases, q_config.get("function_name")
     )
-    
-    logger.info("[run-tests] session=%s question=%s lang=%s func=%s tests=%d candidate=%s",
-                request.session_id, request.question_id, language, func_name, len(test_cases), candidate.candidate_id)
+    if grade.status == "grading_failed":
+        raise HTTPException(status_code=503, detail=CODE_RUNNER_UNAVAILABLE)
 
-    try:
-        for i, tc in enumerate(test_cases):
-            test_input = tc.get("input", "")
-            # Prefer 'expected' (new schema), fall back to 'expected_output' (legacy)
-            raw_expected = tc.get("expected") or tc.get("expected_output") or ""
-            expected = str(raw_expected).strip()
-            is_hidden = tc.get("is_hidden", False)
-
-            # Use function-based execution if we can extract function name
-            if func_name:
-                if is_python:
-                    test_result = await asyncio.to_thread(_run_test_case_py, request.code, func_name, test_input, expected)
-                else:
-                    test_result = await asyncio.to_thread(_run_test_case_js, request.code, func_name, test_input, expected)
-            else:
-                # Fall back to simple stdin for legacy support
-                test_result = await asyncio.to_thread(_run_simple_stdin, temp_file_path, test_input, expected)
-
-            passed = test_result["passed"]
-            logger.info("[run-tests] tc=%d/%d hidden=%s passed=%s actual=%r expected=%r err=%s time=%s",
-                        i + 1, len(test_cases), is_hidden, passed,
-                        test_result.get("actual", "")[:80], expected[:80],
-                        test_result.get("error", "")[:120] if test_result.get("error") else "",
-                        test_result.get("time", ""))
-            if not passed:
-                all_passed = False
-
-            if is_hidden:
-                hidden_total += 1
-                if passed:
-                    hidden_passed += 1
-            else:
-                visible_results.append({
-                    "passed": passed,
-                    "expected": test_result["expected"],
-                    "actual": test_result["actual"],
-                    "error": test_result.get("error"),
-                    "time": test_result["time"],
-                })
-    finally:
-        if os.path.exists(temp_file_path):
-            os.remove(temp_file_path)
+    visible_results = [
+        {
+            "passed": c.passed,
+            "expected": c.expected,
+            "actual": c.actual,
+            "error": c.error,
+            "time": str(c.time_s),
+        }
+        for c in grade.cases if not c.hidden
+    ]
+    hidden_total = sum(c.hidden for c in grade.cases)
+    hidden_passed = sum(c.hidden and c.passed for c in grade.cases)
+    graded = grade.status == "graded"
+    all_passed = graded and all(c.passed for c in grade.cases)
 
     # 5. Increment attempt count and save
-    new_attempt = current_attempt + 1
-    visible_passed = len([r for r in visible_results if r["passed"]])
-    visible_total = len(visible_results)
-    # Score only on hidden tests (visible tests are feedback-only).
-    # Fall back to visible tests if the question has none hidden.
-    if hidden_total > 0:
-        score_ratio = hidden_passed / hidden_total
-    else:
-        score_ratio = visible_passed / visible_total if visible_total > 0 else 0
-    points_earned = round(q_points * score_ratio, 2)
+    new_attempt = current_attempt + 1 if graded else current_attempt
+    score_ratio = grade.score_ratio
+    points_earned = round(q_points * score_ratio, 2) if graded else None
+    is_correct = all_passed if graded else None
 
     answer_data = {
         "code": request.code,
@@ -2715,6 +2314,8 @@ try {{
         "all_passed": all_passed,
         "score_ratio": score_ratio,
     }
+    if not graded:
+        answer_data.update(grading_status=grade.status, grading_error=grade.error)
 
     if existing_answer:
         await session.execute(
@@ -2731,7 +2332,7 @@ try {{
             ),
             {
                 "answer_data": answer_data,
-                "is_correct": all_passed,
+                "is_correct": is_correct,
                 "points_earned": points_earned,
                 "answer_id": existing_answer["answer_id"],
             }
@@ -2760,7 +2361,7 @@ try {{
                 "session_id": UUID(request.session_id),
                 "question_id": UUID(request.question_id),
                 "answer_data": answer_data,
-                "is_correct": all_passed,
+                "is_correct": is_correct,
                 "points_earned": points_earned,
                 "points_max": q_points,
                 "assignment_id": assignment_id,
@@ -2776,31 +2377,33 @@ try {{
         all_passed=all_passed,
         hidden_passed=hidden_passed,
         hidden_total=hidden_total,
-        message=f"Attempt {new_attempt}/{max_attempts}. {'All tests passed!' if all_passed else 'Some tests failed.'}",
+        message=(
+            f"Attempt {new_attempt}/{max_attempts}. {'All tests passed!' if all_passed else 'Some tests failed.'}"
+            if graded else "This question has no automatic tests. Your code was saved for review."
+        ),
     )
 
 
 # auto grading
 
+def _ungraded(state: str, error: str) -> dict:
+    """Saved with an answer that has no points: grading_failed can be retried, needs_review waits for a person."""
+    return {"grading_status": state, "grading_error": error}
+
+
 async def auto_grade_answers(session_id: UUID, db_session):
     """
     Grade all ungraded essay and coding answers for a session.
 
-    - Essay: calls AI service /evaluate/grade-essay
-    - Coding: runs code against hidden test cases via subprocess
+    - Essay: approved checklist grading (app/services/grading), returns the results
+    - Coding: runs code against hidden test cases in the sandbox
 
     Updates candidate_answers.points_earned and answer_data.ai_feedback in place.
 
     Design: fetch rows → commit (release DB) → grade all in memory → batch UPDATE.
-    The DB session is never held idle during AI/subprocess calls, preventing
+    The DB session is never held idle during AI/sandbox calls, preventing
     idle_in_transaction timeouts on long essay-grading sessions.
     """
-    import asyncio
-    import subprocess
-    import tempfile
-    import os
-    import time as time_module
-
     # 1. Fetch ungraded rows then release the DB transaction immediately.
     ungraded = await db_session.execute(
         text("""
@@ -2824,9 +2427,16 @@ async def auto_grade_answers(session_id: UUID, db_session):
 
     if not rows:
         logger.info(f"[auto_grade] No ungraded answers for session {session_id}")
-        return
+        return []
 
-    # Commit now so the DB connection is free while AI/subprocess calls run.
+    organization_id, check_sets = await essay_grading.load_checks(
+        db_session,
+        session_id,
+        [(r["question_snapshot"] or {}).get("question_text", "") for r in rows],
+    )
+    essay_results = []
+
+    # Commit now so the DB connection is free while AI/sandbox calls run.
     await db_session.commit()
 
     logger.info(f"[auto_grade] Grading {len(rows)} ungraded answer(s) for session {session_id}")
@@ -2869,329 +2479,66 @@ async def auto_grade_answers(session_id: UUID, db_session):
                 points_earned = float(points_max) if is_correct else 0.0
                 feedback_data = {"is_correct": is_correct}
             else:
-                points_earned = 0.0
-                feedback_data = {"ai_feedback": "Could not determine correct answer for MCQ."}
-            logger.info(f"[auto_grade] MCQ {answer_id}: correct={points_earned > 0}, pts={points_earned}/{points_max}")
+                # no answer is zero, a question without a key needs a person
+                points_earned = 0.0 if selected is None else None
+                feedback_data = {} if selected is None else _ungraded("needs_review", "the question has no correct answer saved")
+            logger.info(f"[auto_grade] MCQ {answer_id}: pts={points_earned}/{points_max}")
 
-        # ── ESSAY GRADING (via AI service) ────────────────────────────
+        # ── ESSAY GRADING (approved checks) ────────────────────────────
         elif q_type == "essay":
-            essay_text = answer_data.get("text", answer_data.get("essay_text", ""))
-            if isinstance(answer_data, str):
-                essay_text = answer_data
+            essay_text = (
+                answer_data if isinstance(answer_data, str)
+                else answer_data.get("text", answer_data.get("essay_text", ""))
+            )
+            points_earned, feedback_data, result = await essay_grading.grade_essay(
+                q_text, essay_text, check_sets.get(q_text), organization_id, points_max
+            )
+            essay_results.append(result)
+            logger.info(f"[auto_grade] Essay {answer_id}: {result.status}, pts={points_earned}/{points_max}")
 
-            # Skip grading if essay is too short (partial typing, not a real answer)
-            if not essay_text or len(essay_text.strip()) < 20:
-                points_earned = 0.0
-                feedback_data = {
-                    "ai_feedback": "Answer too short to grade. Please provide a more detailed response.",
-                    "ai_score": 0.0,
-                    "ai_strengths": [],
-                    "ai_improvements": ["Provide a more detailed and substantive answer."],
-                }
-                logger.info(f"[auto_grade] Essay {answer_id}: too short ({len(essay_text.strip())} chars), pts=0")
-            else:
-                reference = correct_answer.get("reference_answer", "")
-                rubric = q_config.get("rubric")
-                rubric_checks = q_config.get("rubric_yes_no_checks") or []
-                # Extract check strings for v2 endpoint
-                rubric_criteria = [
-                    c.get("check", "") for c in rubric_checks
-                    if isinstance(c, dict) and c.get("check")
-                ]
-
-                try:
-                    async with httpx.AsyncClient(timeout=45) as client:
-                        if rubric_criteria:
-                            # ── G-eval path: per-criterion scoring with evidence quotes ──
-                            resp = await client.post(
-                                f"{settings.AI_SERVICE_URL}/evaluate/grade-essay-v2",
-                                json={
-                                    "question_text": q_text,
-                                    "essay_response": essay_text,
-                                    "reference_answer": reference,
-                                    "rubric_criteria": rubric_criteria,
-                                    "max_points": points_max,
-                                },
-                            )
-                            if resp.status_code == 200:
-                                grade = resp.json()
-                                points_earned = float(grade["points_earned"])
-                                feedback_data = {
-                                    "ai_score": round(grade.get("percentage", 0) / 100, 3),
-                                    "ai_feedback": grade["feedback"],
-                                    "ai_strengths": grade.get("strengths", []),
-                                    "ai_improvements": grade.get("improvements", []),
-                                    "criteria_judgments": grade.get("judgments", []),
-                                    "partial_credit_awarded": grade.get("partial_credit_awarded", False),
-                                }
-                                logger.info(
-                                    f"[auto_grade] Essay {answer_id} (v2): "
-                                    f"score={grade.get('percentage')}%, "
-                                    f"pts={points_earned}/{points_max}, "
-                                    f"criteria={len(rubric_criteria)}"
-                                )
-                            else:
-                                logger.warning(f"[auto_grade] grade-essay-v2 returned {resp.status_code}: {resp.text[:200]}")
-                                points_earned = round(points_max * 0.5, 2)
-                                feedback_data = {"ai_feedback": "AI grading unavailable – partial credit assigned."}
-                        else:
-                            # ── Legacy path: plain rubric text ─────────────────────────
-                            resp = await client.post(
-                                f"{settings.AI_SERVICE_URL}/evaluate/grade-essay",
-                                json={
-                                    "question_text": q_text,
-                                    "essay_response": essay_text,
-                                    "reference_answer": reference,
-                                    "rubric": rubric,
-                                    "max_points": points_max,
-                                },
-                            )
-                            if resp.status_code == 200:
-                                grade = resp.json()
-                                points_earned = float(grade["points_earned"])
-                                feedback_data = {
-                                    "ai_score": grade["score"],
-                                    "ai_feedback": grade["feedback"],
-                                    "ai_strengths": grade.get("strengths", []),
-                                    "ai_improvements": grade.get("improvements", []),
-                                }
-                                logger.info(f"[auto_grade] Essay {answer_id} (v1): score={grade['score']}, pts={points_earned}/{points_max}")
-                            else:
-                                logger.warning(f"[auto_grade] grade-essay returned {resp.status_code}: {resp.text[:200]}")
-                                points_earned = round(points_max * 0.5, 2)
-                                feedback_data = {"ai_feedback": "AI grading unavailable – partial credit assigned."}
-                except Exception as e:
-                    logger.error(f"[auto_grade] AI service essay error: {e}")
-                    points_earned = round(points_max * 0.5, 2)
-                    feedback_data = {"ai_feedback": f"AI grading error – partial credit assigned. Error: {str(e)[:100]}"}
-
-        # ── CODING GRADING (via test case execution) ──────────────────
+        # ── CODING GRADING (sandboxed test execution) ─────────────────
         elif q_type == "coding":
-            code = answer_data.get("code", "")
-            language = answer_data.get("language", q_config.get("language", "python")).lower()
-            test_cases = q_config.get("test_cases", correct_answer.get("test_cases", []))
-
-            if not test_cases:
-                # No test cases – give full credit if code was written
-                points_earned = float(points_max) if code.strip() else 0.0
-                feedback_data = {"ai_feedback": "No test cases available – full credit for submission."}
-                logger.info(f"[auto_grade] Coding {answer_id}: no test cases, pts={points_earned}")
-            else:
-                import re
-                
-                # Extract function name from candidate code
-                def _extract_py(code_str):
-                    match = re.search(r'def\s+(\w+)\s*\(', code_str)
-                    return match.group(1) if match else None
-                
-                def _extract_js(code_str):
-                    match = re.search(r'function\s+(\w+)\s*\(', code_str)
-                    if match: return match.group(1)
-                    match = re.search(r'(?:const|let|var)\s+(\w+)\s*=\s*(?:\([^)]*\)|[^=])\s*=>', code_str)
-                    return match.group(1) if match else None
-                
-                func_name = _extract_py(code) if language in ["python", "python3"] else _extract_js(code)
-                
-                passed = 0
-                total = len(test_cases)
-                test_results = []
-
-                if language in ["python", "python3"]:
-                    ext = ".py"
-                    is_py = True
-                elif language in ["javascript", "js", "node"]:
-                    ext = ".js"
-                    is_py = False
-                else:
-                    ext = ".py"
-                    is_py = True
-
-                with tempfile.NamedTemporaryFile(suffix=ext, delete=False, mode="w", encoding="utf-8") as f:
-                    f.write(code)
-                    temp_path = f.name
-
-                try:
-                    for i, tc in enumerate(test_cases):
-                        tc_input = tc.get("input", "")
-                        # Test cases are stored with key "expected" (QB/seed flow),
-                        # but legacy data may use "expected_output" or "output".
-                        expected_output = (
-                            tc.get("expected")
-                            or tc.get("expected_output")
-                            or tc.get("output")
-                            or ""
-                        )
-                        if isinstance(expected_output, str):
-                            expected_output = expected_output.strip()
-                        else:
-                            expected_output = str(expected_output).strip()
-
-                        if func_name and is_py:
-                            # Use function-based judge for Python
-                            judge_code = f'''
-import sys
-import json
-import ast
-
-# Candidate's code
-{code}
-
-# Parse test input: newline-separated positional args (LeetCode format)
-# e.g. "[2,7,11,15]\\n9" → args = [[2,7,11,15], 9]
-_raw_input = {repr(tc_input)}
-_lines = [ln for ln in _raw_input.strip().split("\\n") if ln.strip()]
-_args = []
-for _ln in _lines:
-    try:
-        _args.append(ast.literal_eval(_ln))
-    except Exception:
-        _args.append(_ln)
-
-func = globals().get({repr(func_name)})
-if func is None:
-    print("ERROR:FUNCTION_NOT_FOUND", file=sys.stderr)
-    sys.exit(1)
-
-try:
-    result = func(*_args) if len(_args) != 1 else func(_args[0])
-
-    _expected_raw = {repr(expected_output)}
-    if isinstance(result, (list, dict)):
-        result_str = json.dumps(result, sort_keys=True)
-        try:
-            expected_str = json.dumps(json.loads(_expected_raw), sort_keys=True)
-        except Exception:
-            expected_str = _expected_raw.strip()
-        print(result_str)
-        sys.exit(0 if result_str == expected_str else 1)
-    else:
-        result_str = str(result)
-        expected_str = _expected_raw.strip()
-        print(result_str)
-        sys.exit(0 if result_str == expected_str else 1)
-except Exception as e:
-    print(f"ERROR:{{e}}", file=sys.stderr)
-    sys.exit(1)
-'''
-                            with tempfile.NamedTemporaryFile(suffix='.py', delete=False, mode='w', encoding='utf-8') as fj:
-                                fj.write(judge_code)
-                                judge_path = fj.name
-                            
-                            try:
-                                result = subprocess.run(['python', judge_path], capture_output=True, text=True, timeout=10)
-                                stdout = result.stdout.strip()
-                                stderr = result.stderr.strip()
-                                tc_passed = result.returncode == 0
-                                error = stderr if 'ERROR:' in stderr else None
-                            finally:
-                                if os.path.exists(judge_path):
-                                    os.remove(judge_path)
-                        elif func_name and not is_py:
-                            # Use function-based judge for JavaScript
-                            judge_code = f'''
-// Candidate's code
-{code}
-
-// Parse test input: newline-separated args (LeetCode format)
-const _rawInput = {repr(tc_input)};
-const _lines = _rawInput.trim().split("\\n").filter(l => l.trim());
-const _args = _lines.map(l => {{
-    try {{ return JSON.parse(l); }} catch(e) {{
-        try {{ return eval(l); }} catch(e2) {{ return l; }}
-    }}
-}});
-
-const func = eval({repr(func_name)});
-if (typeof func !== 'function') {{
-    console.error('ERROR:FUNCTION_NOT_FOUND');
-    process.exit(1);
-}}
-
-try {{
-    const result = _args.length === 1 ? func(_args[0]) : func(..._args);
-    const resultStr = JSON.stringify(result);
-    let expectedStr;
-    try {{ expectedStr = JSON.stringify(JSON.parse({repr(expected_output)})); }}
-    catch(e) {{ expectedStr = {repr(expected_output)}.trim(); }}
-
-    console.log(resultStr);
-    process.exit(resultStr === expectedStr ? 0 : 1);
-}} catch (e) {{
-    console.error('ERROR:' + e.message);
-    process.exit(1);
-}}
-'''
-                            with tempfile.NamedTemporaryFile(suffix='.js', delete=False, mode='w', encoding='utf-8') as fj:
-                                fj.write(judge_code)
-                                judge_path = fj.name
-                            
-                            try:
-                                result = subprocess.run(['node', judge_path], capture_output=True, text=True, timeout=10)
-                                stdout = result.stdout.strip()
-                                stderr = result.stderr.strip()
-                                tc_passed = result.returncode == 0
-                                error = stderr if 'ERROR:' in stderr else None
-                            finally:
-                                if os.path.exists(judge_path):
-                                    os.remove(judge_path)
-                        else:
-                            # Fall back to stdin for legacy questions
-                            def _run_stdin(path, stdin_data):
-                                try:
-                                    result = subprocess.run(
-                                        ['python' if is_py else 'node', path],
-                                        input=stdin_data,
-                                        capture_output=True,
-                                        text=True,
-                                        timeout=10,
-                                    )
-                                    return result.stdout.strip(), result.stderr.strip(), result.returncode
-                                except subprocess.TimeoutExpired:
-                                    return "", "Timeout", -1
-                            
-                            stdout, stderr, rc = await asyncio.to_thread(_run_stdin, temp_path, tc_input)
-                            tc_passed = (rc == 0 and stdout == expected_output)
-                            error = stderr if stderr else None
-
-                        if tc_passed:
-                            passed += 1
-                        test_results.append({
-                            "test_case": i + 1,
-                            "passed": tc_passed,
-                            "expected": str(expected_output)[:100],
-                            "actual": stdout[:100] if stdout else "",
-                            "error": error[:100] if error else None,
-                        })
-
-                finally:
-                    if os.path.exists(temp_path):
-                        os.remove(temp_path)
-
-                # Score on hidden tests only; fall back to visible if none exist.
-                hidden_results = [r for r in test_results if test_cases[r["test_case"] - 1].get("is_hidden") or test_cases[r["test_case"] - 1].get("isHidden")]
-                hidden_passed = sum(1 for r in hidden_results if r["passed"])
-                hidden_total = len(hidden_results)
-                visible_results = [r for r in test_results if r not in hidden_results]
-                visible_passed = sum(1 for r in visible_results if r["passed"])
-                visible_total = len(visible_results)
-
-                if hidden_total > 0:
-                    ratio = hidden_passed / hidden_total
-                else:
-                    ratio = visible_passed / visible_total if visible_total > 0 else 0
-
-                points_earned = round(ratio * points_max, 2)
+            test_cases = q_config.get("test_cases") or correct_answer.get("test_cases", [])
+            grade = await asyncio.to_thread(
+                code_runner.grade_code,
+                answer_data.get("language") or q_config.get("language") or "python",
+                answer_data.get("code", ""),
+                test_cases,
+                q_config.get("function_name"),
+            )
+            if grade.status != "graded":
                 feedback_data = {
-                    "ai_feedback": f"{passed}/{total} test cases passed.",
-                    "test_results": test_results,
+                    "grading_status": grade.status,
+                    "grading_error": grade.error,
+                    "ai_feedback": "Not graded yet. This answer needs review.",
+                }
+                logger.warning(f"[auto_grade] Coding {answer_id}: {grade.status} ({grade.error})")
+            else:
+                points_earned = round(grade.score_ratio * points_max, 2)
+                passed = sum(c.passed for c in grade.cases)
+                feedback_data = {
+                    "ai_feedback": f"{passed}/{len(grade.cases)} test cases passed.",
+                    "grading_status": "graded",
+                    "grading_error": None,
+                    "test_results": [
+                        {
+                            "test_case": i + 1,
+                            "passed": c.passed,
+                            "expected": c.expected[:100],
+                            "actual": c.actual[:100],
+                            "error": c.error[:100] if c.error else None,
+                        }
+                        for i, c in enumerate(grade.cases)
+                    ],
                 }
                 logger.info(
-                    f"[auto_grade] Coding {answer_id}: {passed}/{total} passed "
-                    f"(hidden {hidden_passed}/{hidden_total}), pts={points_earned}/{points_max}"
+                    f"[auto_grade] Coding {answer_id}: {passed}/{len(grade.cases)} passed, "
+                    f"pts={points_earned}/{points_max}"
                 )
 
         # ── Accumulate result (no DB write yet) ──────────────────────
-        if points_earned is not None:
+        # an essay without a score still keeps why
+        if points_earned is not None or feedback_data:
             if isinstance(answer_data, dict):
                 updated_data = {**answer_data, **feedback_data}
             else:
@@ -3218,6 +2565,14 @@ try {{
         )
 
     logger.info(f"[auto_grade] Finished grading session {session_id} — {len(grades)} answer(s) written")
+    return essay_results
+
+
+async def _stage_is_shut(session, session_id: UUID) -> bool:
+    res = await session.execute(
+        select(CandidateStageProgress.grading_status).where(CandidateStageProgress.session_id == session_id)
+    )
+    return res.scalars().first() == "not_completed"
 
 
 async def finalize_expired_assessment_session(session, session_id: UUID) -> None:
@@ -3239,186 +2594,45 @@ async def finalize_expired_assessment_session(session, session_id: UUID) -> None
     if not oa or oa["status"] == "completed":
         return
 
-    try:
-        await auto_grade_answers(session_id, session)
-    except Exception as exc:
-        logger.error("Auto-grading during expiration finalize failed (non-fatal): %s", exc)
+    await _close_attempt(session, session_id, oa["started_at"])
+    await session.commit()
+    await _background_grade_session(session_id)
 
-    score_result = await session.execute(
-        text("""
-            SELECT
-                COALESCE(SUM(CASE WHEN points_earned IS NOT NULL THEN points_earned ELSE 0 END), 0) as total_earned,
-                COALESCE(SUM(points_max), 0) as total_max
-            FROM candidate_answers
-            WHERE session_id = :session_id
-        """).bindparams(
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {"session_id": session_id},
-    )
-    scores = score_result.mappings().first()
-    total_earned = float(scores["total_earned"])
-    total_max = int(oa["max_points"] or scores["total_max"] or 0)
 
-    assess = await session.execute(
-        text("SELECT passing_score FROM assessments WHERE assessment_id = :id").bindparams(
-            bindparam("id", type_=pgUUID(as_uuid=True)),
-        ),
-        {"id": oa["assessment_id"]},
-    )
-    assess_row = assess.mappings().first()
-    passing_score = float(assess_row["passing_score"]) if assess_row else 60.0
-
-    percentage = (total_earned / total_max * 100) if total_max > 0 else 0
-    passed = percentage >= passing_score
-
-    started_at = oa["started_at"]
+async def _close_attempt(session, session_id: UUID, started_at: datetime | None) -> None:
+    """The candidate is done. The score comes later, when every answer is graded."""
     if started_at and started_at.tzinfo is None:
         started_at = started_at.replace(tzinfo=timezone.utc)
-    submit_time = datetime.now(timezone.utc)
-    time_spent = int((submit_time - started_at).total_seconds()) if started_at else 0
-
+    time_spent = int((datetime.now(timezone.utc) - started_at).total_seconds()) if started_at else 0
     await session.execute(
         text("""
             UPDATE ongoing_assessments
             SET status = 'completed',
                 submitted_at = NOW(),
                 time_spent_seconds = :time_spent,
-                total_score = :total_score,
-                total_points = :total_earned,
-                max_points = :max_points
+                max_points = COALESCE(NULLIF(max_points, 0), (
+                    SELECT SUM(points_max) FROM candidate_answers WHERE session_id = :session_id
+                ), 0)
             WHERE session_id = :session_id
-        """).bindparams(
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "time_spent": time_spent,
-            "total_score": percentage,
-            "total_earned": int(total_earned),
-            "max_points": total_max,
-            "session_id": session_id,
-        },
+        """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
+        {"time_spent": time_spent, "session_id": session_id},
     )
-
-    await session.execute(
-        text("""
-            UPDATE candidate_pipeline_progress
-            SET status = 'completed',
-                score = :score,
-                max_score = :max_score,
-                passed = :passed,
-                completed_at = NOW()
-            WHERE application_id = :application_id
-              AND (session_id = :session_id OR session_id IS NULL)
-              AND stage_id IN (
-                  SELECT gps.stage_id
-                  FROM group_pipeline_stages gps
-                  WHERE gps.config_id = :assessment_id
-                    AND gps.stage_type = 'assessment'
-              )
-        """).bindparams(
-            bindparam("application_id", type_=pgUUID(as_uuid=True)),
-            bindparam("assessment_id", type_=pgUUID(as_uuid=True)),
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "score": percentage,
-            "max_score": total_max,
-            "passed": passed,
-            "application_id": oa["application_id"],
-            "assessment_id": oa["assessment_id"],
-            "session_id": session_id,
-        },
-    )
-
-    _log_integrity_metric(
-        "assessment_auto_expired_finalized",
-        session_id=str(session_id),
-        application_id=str(oa["application_id"]),
-        percentage=round(percentage, 2),
-        passed=passed,
-        time_spent_seconds=time_spent,
-    )
-
-    await session.commit()
+    await results.record_assessment(session, session_id, finished=False)
 
 
 async def _background_grade_session(session_id: UUID) -> None:
-    """Background task: grade all answers then update the final score on the session."""
+    """Grade all answers, then record the total or the failure."""
     async with async_session_factory() as db:
         try:
             await auto_grade_answers(session_id, db)
-
-            score_result = await db.execute(
-                text("""
-                    SELECT
-                        COALESCE(SUM(CASE WHEN points_earned IS NOT NULL THEN points_earned ELSE 0 END), 0) as total_earned,
-                        COALESCE(SUM(points_max), 0) as total_max
-                    FROM candidate_answers
-                    WHERE session_id = :session_id
-                """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
-                {"session_id": session_id},
-            )
-            scores = score_result.mappings().first()
-
-            oa_result = await db.execute(
-                text("""
-                    SELECT oa.max_points, oa.assessment_id, oa.application_id, a.passing_score
-                    FROM ongoing_assessments oa
-                    JOIN assessments a ON a.assessment_id = oa.assessment_id
-                    WHERE oa.session_id = :session_id
-                """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
-                {"session_id": session_id},
-            )
-            oa = oa_result.mappings().first()
-            if not oa:
-                return
-
-            total_earned = float(scores["total_earned"])
-            total_max = int(oa["max_points"] or scores["total_max"] or 0)
-            passing_score = float(oa["passing_score"] or 60.0)
-            percentage = (total_earned / total_max * 100) if total_max > 0 else 0
-            passed = percentage >= passing_score
-
-            await db.execute(
-                text("""
-                    UPDATE ongoing_assessments
-                    SET total_score = :percentage, total_points = :total_earned
-                    WHERE session_id = :session_id
-                """).bindparams(bindparam("session_id", type_=pgUUID(as_uuid=True))),
-                {"percentage": percentage, "total_earned": int(total_earned), "session_id": session_id},
-            )
-
-            await db.execute(
-                text("""
-                    UPDATE candidate_pipeline_progress
-                    SET score = :score, max_score = :max_score, passed = :passed
-                    WHERE application_id = :application_id
-                      AND (session_id = :session_id OR session_id IS NULL)
-                      AND stage_id IN (
-                          SELECT gps.stage_id FROM group_pipeline_stages gps
-                          WHERE gps.config_id = :assessment_id AND gps.stage_type = 'assessment'
-                      )
-                """).bindparams(
-                    bindparam("application_id", type_=pgUUID(as_uuid=True)),
-                    bindparam("assessment_id", type_=pgUUID(as_uuid=True)),
-                    bindparam("session_id", type_=pgUUID(as_uuid=True)),
-                ),
-                {
-                    "score": percentage,
-                    "max_score": total_max,
-                    "passed": passed,
-                    "application_id": oa["application_id"],
-                    "assessment_id": oa["assessment_id"],
-                    "session_id": session_id,
-                },
-            )
-
             await db.commit()
-            logger.info(f"[auto_grade] Finished grading session {session_id}: {percentage:.1f}% ({'pass' if passed else 'fail'})")
         except Exception as exc:
+            # answers without points make the attempt grading_failed below
             logger.error(f"[auto_grade] Background grading failed for session {session_id}: {exc}")
             await db.rollback()
+        status = await results.record_assessment(db, session_id, finished=True)
+        await db.commit()
+        logger.info(f"[auto_grade] Finished session {session_id}: {status}")
 
 
 @router.post("/submit", response_model=SubmitAssessmentResponse)
@@ -3456,97 +2670,11 @@ async def submit_assessment(
     if oa["status"] == "completed":
         raise HTTPException(status_code=400, detail="Assessment already submitted")
 
-    # 2. Calculate total score (grading runs in background after response)
-    score_result = await session.execute(
-        text("""
-            SELECT
-                COALESCE(SUM(CASE WHEN points_earned IS NOT NULL THEN points_earned ELSE 0 END), 0) as total_earned,
-                COALESCE(SUM(points_max), 0) as total_max
-            FROM candidate_answers
-            WHERE session_id = :session_id
-        """).bindparams(
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {"session_id": UUID(request.session_id)}
-    )
-    scores = score_result.mappings().first()
-    total_earned = float(scores["total_earned"])
-    total_max = int(oa["max_points"] or scores["total_max"] or 0)
+    if await _stage_is_shut(session, UUID(request.session_id)):
+        raise HTTPException(status_code=400, detail="This stage is closed")
 
-    submit_time = datetime.now(timezone.utc)
-    started_at = oa["started_at"]
-    if started_at and started_at.tzinfo is None:
-        from datetime import timezone as tz
-        started_at = started_at.replace(tzinfo=tz.utc)
-    time_spent = int((submit_time - started_at).total_seconds()) if started_at else 0
-
-    # 3. Get passing score
-    assess = await session.execute(
-        text("SELECT passing_score FROM assessments WHERE assessment_id = :id").bindparams(
-            bindparam("id", type_=pgUUID(as_uuid=True)),
-        ),
-        {"id": oa["assessment_id"]}
-    )
-    assess_row = assess.mappings().first()
-    passing_score = float(assess_row["passing_score"]) if assess_row else 60.0
-
-    percentage = (total_earned / total_max * 100) if total_max > 0 else 0
-    passed = percentage >= passing_score
-
-    # 4. Update ongoing_assessments
-    await session.execute(
-        text("""
-            UPDATE ongoing_assessments
-            SET status = 'completed',
-                submitted_at = NOW(),
-                time_spent_seconds = :time_spent,
-                total_score = :total_score,
-                total_points = :total_earned,
-                max_points = :max_points
-            WHERE session_id = :session_id
-        """).bindparams(
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "time_spent": time_spent,
-            "total_score": percentage,
-            "total_earned": int(total_earned),
-            "max_points": total_max,
-            "session_id": UUID(request.session_id),
-        }
-    )
-
-    # 5. Update candidate_pipeline_progress to 'completed'
-    await session.execute(
-        text("""
-            UPDATE candidate_pipeline_progress
-            SET status = 'completed',
-                score = :score,
-                max_score = :max_score,
-                passed = :passed,
-                completed_at = NOW()
-            WHERE application_id = :application_id
-              AND (session_id = :session_id OR session_id IS NULL)
-              AND stage_id IN (
-                  SELECT gps.stage_id 
-                  FROM group_pipeline_stages gps
-                  WHERE gps.config_id = :assessment_id
-                    AND gps.stage_type = 'assessment'
-              )
-        """).bindparams(
-            bindparam("application_id", type_=pgUUID(as_uuid=True)),
-            bindparam("assessment_id", type_=pgUUID(as_uuid=True)),
-            bindparam("session_id", type_=pgUUID(as_uuid=True)),
-        ),
-        {
-            "score": percentage,
-            "max_score": total_max,
-            "passed": passed,
-            "application_id": oa["application_id"],
-            "assessment_id": oa["assessment_id"],
-            "session_id": UUID(request.session_id),
-        }
-    )
+    # 2. Close the attempt (grading runs in background after response)
+    await _close_attempt(session, UUID(request.session_id), oa["started_at"])
 
     # NOTE: Stage transitions are recruiter-controlled.
     # The recruiter opens/closes stages for the group. Candidates only get
@@ -3557,10 +2685,4 @@ async def submit_assessment(
     # Grade essays/coding in the background — recordings are compressed when they upload.
     background_tasks.add_task(_background_grade_session, UUID(request.session_id))
 
-    return SubmitAssessmentResponse(
-        total_score=total_earned,
-        max_score=total_max,
-        percentage=round(percentage, 2),
-        passed=passed,
-        message="Assessment submitted successfully!" if passed else "Assessment submitted. You did not meet the passing score.",
-    )
+    return SubmitAssessmentResponse(message="Assessment submitted.")

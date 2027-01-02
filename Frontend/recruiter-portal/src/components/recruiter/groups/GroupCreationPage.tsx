@@ -411,8 +411,6 @@ export function GroupCreationPage({
     return rankCandidates(filteredCandidates, aiRankingEnabled, nlpQuery);
   }, [filteredCandidates, aiRankingEnabled, nlpQuery, aiSortRankedIds, jdRankRankedIds]);
 
-  const AI_SERVICE_URL = 'http://localhost:8001';
-
   /** Called when AI Rank toggle is switched ON — triggers JD-based LLM ranking. */
   const handleAiRankToggle = async (enabled: boolean) => {
     setAiRankingEnabled(enabled);
@@ -466,16 +464,8 @@ export function GroupCreationPage({
 
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 120000);
-      const res = await fetch(`${AI_SERVICE_URL}/llm/jd-rank`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
+      const data = await api.recruiter.rankByJob(payload, controller.signal);
       clearTimeout(timeout);
-
-      if (!res.ok) throw new Error(`AI service error ${res.status}`);
-      const data = await res.json();
 
       setJdRankRankedIds(data.ranked_ids || []);
       setJdRankReasoning(data.reasoning || {});
@@ -556,15 +546,8 @@ export function GroupCreationPage({
       }));
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 12000);
-      const res = await fetch(`${AI_SERVICE_URL}/llm/smart-rank`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: nlpQuery, candidates: payload }),
-        signal: controller.signal,
-      });
+      const data = await api.recruiter.rankByQuery({ query: nlpQuery, candidates: payload }, controller.signal);
       clearTimeout(timeout);
-      if (!res.ok) throw new Error(`AI service error ${res.status}`);
-      const data = await res.json();
       setAiSortReasoning(data.reasoning || {});
       setAiSortIntent(data.intent || null);
       setAiSortRankedIds(data.ranked_ids || []);

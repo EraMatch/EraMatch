@@ -280,10 +280,21 @@ esac
     cd "$BACKEND_DIR"
     CELERY_BROKER_URL="redis://localhost:6379/0" \
     CELERY_RESULT_BACKEND="redis://localhost:6379/0" \
-    exec uv run celery -A worker.celery_app worker --loglevel=info $CELERY_WORKER_POOL_ARG
+    # celery beat cannot be embedded in a worker on windows
+    BEAT_ARG="-B -s $LOG_DIR/celerybeat-schedule"
+    case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*|Windows_NT) BEAT_ARG="" ;; esac
+    exec uv run celery -A worker.celery_app worker --loglevel=info $CELERY_WORKER_POOL_ARG -Q quick $BEAT_ARG -n backend@%h
 ) > "$LOG_DIR/celery-backend.log" 2>&1 &
 CELERY_BACKEND_PID=$!
 stream_log "celery-be" "$C_MAGENTA" "$LOG_DIR/celery-backend.log"
+
+(
+    cd "$BACKEND_DIR"
+    CELERY_BROKER_URL="redis://localhost:6379/0" \
+    CELERY_RESULT_BACKEND="redis://localhost:6379/0" \
+    exec uv run celery -A worker.celery_app worker --loglevel=info $CELERY_WORKER_POOL_ARG -Q slow -n backend-slow@%h
+) > "$LOG_DIR/celery-slow.log" 2>&1 &
+stream_log "celery-slow" "$C_MAGENTA" "$LOG_DIR/celery-slow.log"
 
 (
     cd "$AI_DIR"

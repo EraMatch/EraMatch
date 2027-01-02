@@ -54,7 +54,7 @@ export function GroupDeleteModal({
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-[500px] p-0 overflow-hidden rounded-[24px] border-none shadow-2xl">
+      <DialogContent className="z-[120] max-h-[90vh] overflow-y-auto sm:max-w-[500px] p-0 overflow-hidden rounded-[24px] border-none shadow-2xl">
         <div className="bg-white">
           {/* Warning Header */}
           <div className="bg-red-50 px-6 py-8 flex flex-col items-center text-center border-b border-red-100">
@@ -62,10 +62,10 @@ export function GroupDeleteModal({
               <Trash2 className="text-red-600" size={28} />
             </div>
             <DialogTitle className="font-['Arimo',sans-serif] text-[24px] font-bold text-red-800 mb-2">
-              Archive Group?
+              Delete group?
             </DialogTitle>
             <DialogDescription className="font-['Arimo',sans-serif] text-[15px] text-red-700 max-w-[360px]">
-              You are about to archive <strong>{groupName}</strong>. This group contains <strong>{candidateCount}</strong> candidates.
+              You are about to delete <strong>{groupName}</strong>. This group contains <strong>{candidateCount}</strong> candidates.
             </DialogDescription>
           </div>
 
@@ -169,7 +169,7 @@ export function GroupDeleteModal({
                 action === 'reject' ? 'bg-red-600 hover:bg-red-700 shadow-red-200' : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200'
               } disabled:opacity-50 disabled:cursor-not-allowed`}
             >
-              {isDeleting ? 'Archiving...' : 'Confirm Archival'}
+              {isDeleting ? 'Deleting...' : 'Delete group'}
             </button>
           </DialogFooter>
         </div>

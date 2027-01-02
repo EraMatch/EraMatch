@@ -22,12 +22,14 @@ import { QuestionBankPage } from './components/recruiter/assessments/QuestionBan
 import { CandidateProfile } from './components/recruiter/candidates/CandidateProfile';
 import { CandidateGitHubAnalysisReviewPage } from './components/recruiter/candidates/CandidateGitHubAnalysisReviewPage';
 import { CandidateQAGAuditPage } from './components/recruiter/candidates/CandidateQAGAuditPage';
+import { AnalyticsPage } from './components/recruiter/analytics/AnalyticsPage';
 import { AlertsNotifications } from './components/common/AlertsNotifications';
 import { EnhancedGroupOverviewV2 } from './components/recruiter/groups/EnhancedGroupOverviewV2';
 import { GroupPageShell } from './components/recruiter/groups/results/GroupPageShell';
 import { LandingPage } from './components/common/LandingPage';
 import { SuspectReviewWrapper } from './components/recruiter/candidates/SuspectReviewWrapper';
 import { RecruiterSettings } from './components/recruiter/settings/RecruiterSettings';
+import { AISettingsPage } from './components/recruiter/settings/AISettingsPage';
 import { SuspiciousActivityLog } from './components/recruiter/dashboard/SuspiciousActivityLog';
 import { BackgroundTasks } from './components/recruiter/dashboard/BackgroundTasks';
 import { ReviewRequests } from './components/recruiter/reviews/ReviewRequests';
@@ -202,7 +204,8 @@ const PositionDetailWrapper = () => {
             jobTitle: updated?.jobTitle ?? updated?.job_title ?? title,
             jobDescription: updated?.jobDescription ?? updated?.job_description ?? description,
         }));
-        toast.success('Position saved.');
+        const live = updated?.jobTitle === title && (updated?.jobDescription || '') === description;
+        toast.success(live ? 'Position saved.' : 'Changes sent for review. The approved version stays live.');
     };
 
     if (loading) return (
@@ -298,17 +301,13 @@ const GroupOverviewWrapper = () => {
         });
     }
 
-    // Default is the full-featured EnhancedGroupOverviewV2 cockpit (per-stage config,
-    // correct back-nav, scheduling, offers). The newer results-oriented GroupPageShell
-    // is opt-in via ?shell=1 until it reaches feature parity.
-    const useShell = searchParams.get('shell') === '1';
-
-    if (useShell) {
+    // the old page stays reachable with ?old=1 for one release
+    if (searchParams.get('old') !== '1') {
         return (
             <GroupPageShell
                 groupId={groupId ?? ''}
+                recruiterType={recruiterType}
                 onBack={() => navigate(-1)}
-                onOpenCandidate={(_appId, candId) => navigate(`/recruiter/candidates/${candId}`)}
             />
         );
     }
@@ -417,6 +416,17 @@ export const router = createBrowserRouter([
         errorElement: <ErrorPage />,
     },
     {
+        path: "/admin/analytics",
+        element: (
+            <AdminProtectedRoute>
+                <AdminLayout>
+                    <AnalyticsPage />
+                </AdminLayout>
+            </AdminProtectedRoute>
+        ),
+        errorElement: <ErrorPage />,
+    },
+    {
         path: "/admin/requests",
         element: (
             <AdminProtectedRoute>
@@ -513,6 +523,7 @@ export const router = createBrowserRouter([
         children: [
             { path: "dashboard", element: <DashboardWrapper />, errorElement: <ErrorPage /> },
             { path: "projects", element: <ProjectsPageWrapper /> },
+            { path: "analytics", element: <AnalyticsPage /> },
             { path: "project/:projectId", element: <ProjectDetailWrapper /> },
             { path: "position/:positionId", element: <PositionDetailWrapper /> },
             { path: "group/:groupId", element: <GroupOverviewWrapper /> },
@@ -532,6 +543,7 @@ export const router = createBrowserRouter([
                     return <RecruiterSettings userRole={userRole} />;
                 })(),
             },
+            { path: "ai-settings", element: <AISettingsPage /> },
             { path: "suspicious-activity", element: <SuspiciousActivityLog onBack={() => window.history.back()} /> },
             { path: "candidates/:candidateId", element: <CandidateProfileWrapper /> },
             { path: "candidates/:candidateId/qag-audit", element: <CandidateQAGAuditWrapper /> },

@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.actor import person_id
+from app.core.media import sign_media
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.models import (
     AssessmentSection,
@@ -33,7 +35,6 @@ from app.models import (
     LiV2Rubric,
     LiV2Session,
     InterviewResponse,
-    OngoingAssessment,
     OngoingInterview,
     OrganizationUser,
     Position,
@@ -42,7 +43,6 @@ from app.models import (
     Offer,
     RecruiterAssignmentLog,
     PipelineTransition,
-    Notification,
     SystemLog,
     AIInterviewConfig,
     Assessment,
@@ -53,6 +53,7 @@ from app.models import (
     CVAnalysis,
     GitHubAnalysisJob,
 )
+from app.services import results
 from worker.tasks.github_analysis import run_github_analysis
 from app.schemas.group import (
     AcceptanceCriteriaResponse,
@@ -98,6 +99,23 @@ from app.schemas.group import (
     HoldResolveAction,
     HoldResolveRequest,
 )
+
+
+# the old page has no field for a reason, so its history says so
+OLD_PAGE_REASON = "no reason given (old page)"
+CRITICAL_EVENTS = (
+    "paste_attempt",
+    "paste_shortcut",
+    "multi_face_detected",
+    "voice_mismatch",
+    "speaker_mismatch",
+    "fusion_high_confidence_risk",
+)
+
+
+def _average(row) -> float | None:
+    """Empty when nothing is graded, because 0 would read as a very bad score."""
+    return round(float(row.avg), 1) if row and row.avg is not None else None
 
 
 class GroupService:
@@ -210,7 +228,7 @@ class GroupService:
                 title="AI Interview",
                 interview_type=interview_type,
                 questions={"questions": []},
-                created_by_user_id=self.user.id,
+                created_by_user_id=person_id(self.user),
             )
             self.session.add(default_cfg)
             await self.session.flush()
@@ -247,11 +265,10 @@ class GroupService:
             if sc.stage_type not in ordered_flow_types:
                 ordered_flow_types.append(sc.stage_type)
 
-        min_score = 70.0
         allowed_risk = "Low"
+        pass_marks = {sc.stage_type: await results.stage_pass_mark(self.session, sc) for sc in stage_configs}
         for sc in stage_configs:
             if sc.acceptance_criteria and isinstance(sc.acceptance_criteria, dict):
-                min_score = sc.acceptance_criteria.get("min_technical_score", min_score)
                 allowed_risk = sc.acceptance_criteria.get("allowed_integrity_risk", allowed_risk)
 
         app_res = await self.session.execute(
@@ -342,13 +359,13 @@ class GroupService:
         for app, cand in rows:
             stage_statuses: dict[str, str] = {}
             stage_scores: dict[str, float | None] = {}
-            stage_passed: dict[str, bool | None] = {}
+            stage_verdicts: dict[str, str] = {}
 
             for st_type in ordered_flow_types:
                 prog = prog_map.get((app.id, st_type))
                 stage_statuses[st_type] = prog.status if prog else "locked"
-                stage_scores[st_type] = float(prog.score) if prog and prog.score is not None else None
-                stage_passed[st_type] = prog.passed if prog else None
+                stage_scores[st_type] = results.effective_score(prog)
+                stage_verdicts[st_type] = results.verdict(prog, pass_marks[st_type])
 
             for index, stage_type in enumerate(ordered_flow_types):
                 if index == 0:
@@ -357,7 +374,10 @@ class GroupService:
                 if stage_statuses.get(prev_stage_type) != "completed":
                     stage_statuses[stage_type] = "locked"
                     stage_scores[stage_type] = None
-                    stage_passed[stage_type] = None
+                    stage_verdicts[stage_type] = "not_graded"
+
+            passed_by_verdict = {"meets": True, "below": False}
+            stage_passed = {st: passed_by_verdict.get(v) for st, v in stage_verdicts.items()}
 
             assess_status = stage_statuses.get("assessment", "locked")
             ai_status = stage_statuses.get("ai_interview", "locked")
@@ -397,34 +417,27 @@ class GroupService:
             max_flag_sev = max(
                 (risk_levels.get(f.severity.lower(), 0) for f in app_flags), default=0
             )
-            score_ok = (
-                (assess_score is not None and assess_score >= min_score)
-                if assess_score is not None
-                else True
-            )
             risk_ok = max_flag_sev <= allowed_level
-            meets = score_ok and risk_ok
 
-            # Verdict — respect explicit passed/failed status from bulk_progress if set
-            if assess_status in ("passed", "failed") or ai_status in (
-                "passed",
-                "failed",
-            ):
-                verdict = "fail" if "failed" in (assess_status, ai_status) else "pass"
-            elif assess_status in ("completed", "passed", "failed") and ai_status in (
-                "completed",
-                "passed",
-                "failed",
-            ):
-                verdict = "pass" if meets else "fail"
-            elif assess_status in ("completed", "passed", "failed") or ai_status in (
-                "completed",
-                "passed",
-                "failed",
-            ):
+            # one verdict over the stages this person reached
+            reached = [v for st, v in stage_verdicts.items() if stage_statuses[st] != "locked"]
+            all_graded = bool(reached) and "not_graded" not in reached
+            meets = all_graded and "below" not in reached and risk_ok
+            if "below" in reached:
+                verdict = "fail"
+            elif not reached or all(v == "not_graded" for v in reached):
+                verdict = "not_graded"
+            elif not all_graded or not risk_ok:
                 verdict = "conditional"
             else:
-                verdict = "pending"
+                verdict = "pass"
+
+            progress_by_stage = {
+                sc.stage_id: prog_map[(app.id, sc.stage_type)]
+                for sc in stage_configs
+                if (app.id, sc.stage_type) in prog_map
+            }
+            combined, missing = results.combined_score(stage_configs, progress_by_stage)
 
             stages: dict[str, CandidateStageStatus] = {}
             for st_type in ordered_flow_types:
@@ -457,6 +470,8 @@ class GroupService:
                     stages=stages,
                     meets_criteria=meets,
                     verdict=verdict,
+                    combined_score=combined,
+                    missing_stages=missing,
                     flags=integrity_flags,
                     status=app.status if app.status else "active",
                     has_notes=app.id in apps_with_notes,
@@ -497,7 +512,7 @@ class GroupService:
         # Apply sort
         if sort_str:
             if sort_str == "score":
-                items.sort(key=lambda i: (i.assessment.score or 0), reverse=True)
+                items.sort(key=lambda i: -1 if i.assessment.score is None else i.assessment.score, reverse=True)
             elif sort_str == "name":
                 items.sort(key=lambda i: i.name.lower())
 
@@ -646,6 +661,8 @@ class GroupService:
                 PipelineStage(
                     id=st_type.replace("_", "-"),
                     name=st_name,
+                    start_date=gsc.started_at if gsc else None,
+                    actual_end_date=gsc.closed_at if gsc else None,
                     completed=completed_c,
                     total=total_c,
                     pending=pending_c,
@@ -887,6 +904,7 @@ class GroupService:
                 GroupStageConfig.group_id == group_id,
                 GroupStageConfig.stage_type == "assessment",
                 CandidateStageProgress.status.in_(["completed", "passed", "failed"]),
+                CandidateStageProgress.grading_status != "not_completed",
             )
         )
 
@@ -904,6 +922,7 @@ class GroupService:
                 GroupStageConfig.group_id == group_id,
                 GroupStageConfig.stage_type == "ai_interview",
                 CandidateStageProgress.status.in_(["completed", "passed", "failed"]),
+                CandidateStageProgress.grading_status != "not_completed",
             )
         )
 
@@ -921,6 +940,7 @@ class GroupService:
                 GroupStageConfig.group_id == group_id,
                 GroupStageConfig.stage_type == "live_interview",
                 CandidateStageProgress.status.in_(["completed", "passed", "failed"]),
+                CandidateStageProgress.grading_status != "not_completed",
             )
         )
 
@@ -951,17 +971,17 @@ class GroupService:
             technical_assessment=StageStatsResponse(
                 completed=assess_row.completed if assess_row else 0,
                 total=total,
-                avg_score=round(float(assess_row.avg or 0), 1) if assess_row else 0.0,
+                avg_score=_average(assess_row),
             ),
             ai_interview=StageStatsResponse(
                 completed=ai_row.completed if ai_row else 0,
                 total=total,
-                avg_score=round(float(ai_row.avg or 0), 1) if ai_row else 0.0,
+                avg_score=_average(ai_row),
             ),
             live_interview=StageStatsResponse(
                 completed=live_row.completed if live_row else 0,
                 total=total,
-                avg_score=round(float(live_row.avg or 0), 1) if live_row else 0.0,
+                avg_score=_average(live_row),
             ),
             review={"count": res_review.scalar() or 0},
             offer={"count": res_offers.scalar() or 0},
@@ -1080,7 +1100,7 @@ class GroupService:
                 config_id=resolved_config_id,
                 state="active",
                 started_at=datetime.now(timezone.utc).replace(tzinfo=None),
-                started_by_user_id=self.user.id,
+                started_by_user_id=person_id(self.user),
             )
             self.session.add(stage_config)
             # Flush so stage_config.stage_id is populated before we use it below
@@ -1091,7 +1111,7 @@ class GroupService:
                 stage_config.config_id = resolved_config_id
             stage_config.state = "active"
             stage_config.started_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            stage_config.started_by_user_id = self.user.id
+            stage_config.started_by_user_id = person_id(self.user)
             self.session.add(stage_config)
             await self.session.flush()
 
@@ -1119,165 +1139,40 @@ class GroupService:
         )
         prev_stage_id = flow[stage_index - 1].stage_id if stage_index > 0 else None
 
-        # First stage: include all non-rejected applications.
-        if prev_stage_id is None:
-            eligible_app_ids = {app.id for app in apps if app.status != "rejected"}
-            progressed_from_prev: set[UUID] = set()
-        else:
-            # Candidates that passed/completed the previous stage.
-            prev_passed_res = await self.session.execute(
-                select(CandidateStageProgress.application_id).where(
-                    CandidateStageProgress.stage_id == prev_stage_id,
-                    CandidateStageProgress.status == "completed",
-                )
-            )
-            progressed_from_prev = set(prev_passed_res.scalars().all())
-            eligible_app_ids = progressed_from_prev
-
-        invitations_sent = 0
-        for app in apps:
-            if app.id not in eligible_app_ids:
-                continue
-
-            # Create or unlock the stage progress entry
-            prog_res = await self.session.execute(
+        # rejected, held, withdrawn and offered people are never invited
+        eligible = [app for app in apps if app.status in ("applied", "screening")]
+        advanced: dict[UUID, CandidateStageProgress] = {}
+        if prev_stage_id is not None:
+            prev_res = await self.session.execute(
                 select(CandidateStageProgress).where(
-                    CandidateStageProgress.application_id == app.id,
-                    CandidateStageProgress.stage_id == stage_config.stage_id,
+                    CandidateStageProgress.stage_id == prev_stage_id,
+                    CandidateStageProgress.decision == "advanced",
                 )
             )
-            prog = prog_res.scalars().first()
-            if prog:
-                # HR starts/unlocks the stage; candidate start moves it to in_progress.
-                if prog.status in ("locked", "not_started"):
-                    prog.status = "unlocked"
-                    prog.unlocked_at = datetime.now(timezone.utc).replace(tzinfo=None)
-                    if stage == "assessment":
-                        prog.session_type = "assessment"
-                    self.session.add(prog)
-                    invitations_sent += 1
-            else:
-                # For non-first stages: bulk_progress is the sole gate that creates
-                # progress records for the next stage. If no record exists here the
-                # candidate was not selected, so skip.
-                if prev_stage_id is not None:
-                    continue
+            advanced = {p.application_id: p for p in prev_res.scalars().all()}
+            eligible = [app for app in eligible if app.id in advanced]
 
-                # First stage only: auto-create and unlock all eligible candidates.
-                new_prog = CandidateStageProgress(
-                    application_id=app.id,
-                    stage_id=stage_config.stage_id,
-                    status="unlocked",
-                    unlocked_at=datetime.now(timezone.utc).replace(tzinfo=None),
-                    session_type=("assessment" if stage == "assessment" else None),
-                )
-                self.session.add(new_prog)
-                invitations_sent += 1
-
-            # ── Pre-create Ongoing records
-            if stage_config.config_id:
-                if stage == "assessment":
-                    existing = await self.session.execute(
-                        select(OngoingAssessment).where(
-                            OngoingAssessment.application_id == app.id,
-                            OngoingAssessment.assessment_id == stage_config.config_id,
-                        )
-                    )
-                    if not existing.scalars().first():
-                        new_assessment = OngoingAssessment(
-                            assessment_id=stage_config.config_id,
-                            application_id=app.id,
-                            organization_id=self.org_id,
-                            assigned_questions={},
-                            status="not_started",
-                        )
-                        self.session.add(new_assessment)
-
-                elif stage == "ai_interview":
-                    existing = await self.session.execute(
-                        select(OngoingInterview).where(
-                            OngoingInterview.application_id == app.id,
-                            OngoingInterview.config_id == stage_config.config_id,
-                        )
-                    )
-                    if not existing.scalars().first():
-                        new_interview = OngoingInterview(
-                            config_id=stage_config.config_id,
-                            application_id=app.id,
-                            organization_id=self.org_id,
-                            interview_type="recorded",
-                            status="not_started",
-                        )
-                        self.session.add(new_interview)
-
-            # ── Candidate Emails and Notifications
+        mails = []
+        for app in eligible:
             profile = await self.session.get(CandidateProfile, app.candidate_id)
-            if profile:
-                stage_name_title = stage.replace("_", " ").title()
-                if stage == "ai_interview":
-                    stage_name_title = "AI Interview"
-                elif stage == "live_interview":
-                    stage_name_title = "Live Interview"
-
-                # Check if notification already sent to avoid duplicate spam on re-start
-                existing_notif = await self.session.execute(
-                    select(Notification).where(
-                        Notification.recipient_candidate_id == profile.id,
-                        Notification.type == f"{stage}_invitation",
-                    )
+            if not profile:
+                continue
+            mail = await results.invite(self.session, app, profile, stage_config)
+            if mail:
+                mails.append(mail)
+            # an invitation tells the candidate they were advanced
+            previous = advanced.get(app.id)
+            if previous is not None and previous.decision_sent_at is None:
+                previous.decision_sent_at = results.now()
+                results.add_event(
+                    self.session, app, prev_stage_id, "outcome_sent", None, "advanced", user=self.user
                 )
-
-                if not existing_notif.scalars().first():
-                    self.session.add(
-                        Notification(
-                            organization_id=self.org_id,
-                            recipient_candidate_id=profile.id,
-                            type=f"{stage}_invitation",
-                            title=f"Invitation: {stage_name_title}",
-                            message=f"You have been invited to complete the {stage_name_title} stage for your application. Please log in to your candidate portal to begin.",
-                            data={
-                                "stage": stage,
-                                "group_id": str(group_id),
-                                "application_id": str(app.id),
-                            },
-                        )
-                    )
-
-                    self.session.add(
-                        EmailLog(
-                            organization_id=self.org_id,
-                            recipient_email=profile.email,
-                            subject=f"Action Required: EraMatch {stage_name_title} Invitation",
-                            template_type="stage_invitation",
-                            status="sent",
-                            sent_at=datetime.now(timezone.utc).replace(tzinfo=None),
-                        )
-                    )
-
-                    # Send Real Email
-                    try:
-                        from app.services.email import EmailService
-
-                        await EmailService.send_stage_invitation_email(
-                            email=profile.email,
-                            name=profile.full_name,
-                            stage_title=stage_name_title,
-                            group_id=str(group_id),
-                        )
-                    except Exception as e:
-                        print(
-                            f"Failed to send real stage invitation email to {profile.email}: {e}"
-                        )
-
-            # Update application status
-            if app.status == "applied":
-                app.status = "screening"
-                self.session.add(app)
+        invitations_sent = len(mails)
 
         # Log the action in system_logs
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action=f"stage_started:{stage}",
             entity_type="group",
             entity_id=group_id,
@@ -1286,6 +1181,7 @@ class GroupService:
         self.session.add(log)
 
         await self.session.commit()
+        await results.deliver(mails)
 
         # Determine next stage
         next_stage = None
@@ -1311,64 +1207,34 @@ class GroupService:
     # ── 4b. POST /recruiter/groups/{groupId}/stages/close ─────────────────────
 
     async def close_stage(self, group_id: UUID, stage: str) -> dict:
-        """Closes the current stage and automatically rejects candidates who didn't progress."""
-        await self._get_group(group_id)
+        """Closes the stage. People who did not finish become not_completed, without a score."""
+        group = await self._get_group(group_id)
+        stage_type = results.normalize_stage(stage)
+        stage_config = results.pick_stage(await results.group_stages(self.session, group), stage_type)
+        try:
+            unfinished, _ = await results.close_stage(self.session, self.user, group, stage_type, preview=False)
+        except results.ResultsError as error:
+            raise BadRequestException(error.message)
 
-        # Normalize frontend stage names to underscore DB format
-        stage_type = stage.strip().lower().replace(" ", "_").replace("-", "_")
-
-        # 1. Find the target stage config
-        sc_res = await self.session.execute(
-            select(GroupStageConfig).where(
-                GroupStageConfig.group_id == group_id,
-                GroupStageConfig.stage_type == stage_type,
-            )
-        )
-        stage_config = sc_res.scalars().first()
-
-        if not stage_config:
-             raise NotFoundException(f"Stage '{stage_type}' not found for this group")
-
-        # 2. Update stage state
-        stage_config.state = "closed"
-        stage_config.closed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        self.session.add(stage_config)
-
-        # 3. Auto-fail all candidates still in_progress or unlocked
-        unresolved_res = await self.session.execute(
-            select(CandidateStageProgress).where(
-                CandidateStageProgress.stage_id == stage_config.stage_id,
-                CandidateStageProgress.status.in_(["in_progress", "unlocked"]),
-            )
-        )
-        auto_failed_count = 0
-        for prog in unresolved_res.scalars().all():
-            prog.status = "completed"
-            prog.passed = False
-            prog.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            self.session.add(prog)
-            auto_failed_count += 1
-
-        # 4. Count evaluated candidates for the summary log
+        # Count evaluated candidates for the summary log
         count_res = await self.session.execute(
             select(func.count(CandidateStageProgress.progress_id)).where(
                 CandidateStageProgress.stage_id == stage_config.stage_id,
-                CandidateStageProgress.status == "completed",
+                CandidateStageProgress.grading_status == "graded",
             )
         )
         candidates_evaluated = count_res.scalars().first() or 0
 
-        # 5. Log the overall stage close action
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action=f"stage_closed:{stage_type}",
             entity_type="group",
             entity_id=group_id,
             details={
                 "stage": stage_type,
                 "candidates_evaluated": candidates_evaluated,
-                "auto_failed_count": auto_failed_count,
+                "not_completed_count": len(unfinished),
             },
         )
         self.session.add(log)
@@ -1379,7 +1245,8 @@ class GroupService:
             "status": 1,
             "stage": stage_type,
             "candidates_evaluated": candidates_evaluated,
-            "auto_failed_count": auto_failed_count,
+            "not_completed_count": len(unfinished),
+            "auto_failed_count": 0,
         }
 
     # ── 5. GET /recruiter/groups/{groupId}/activity ──────────────────────────
@@ -1503,8 +1370,11 @@ class GroupService:
         """Sends offer emails sequentially using the provided body and subject."""
         from app.services.email import EmailService
 
+        group = await self._get_group(group_id)
+
         if not application_ids:
             return
+        application_ids = [UUID(str(i)) for i in application_ids]
 
         # Fetch applications and candidates to get email/name
         query = (
@@ -1521,31 +1391,25 @@ class GroupService:
         res = await self.session.execute(query)
         rows = res.all()
 
-        already_offered = [profile.full_name for app, profile in rows if app.status == "offered"]
-        if already_offered:
-            raise BadRequestException(
-                f"Offer already sent to: {', '.join(already_offered)}. "
-                "Remove them from the selection before sending."
-            )
+        if len(rows) != len(set(application_ids)):
+            raise BadRequestException("Some candidates are not in this group.")
+
+        try:
+            await results.check_decider(self.session, self.user, group)
+            await self._advance_from_last_stage(group, [app for app, _ in rows])
+            for app, _ in rows:
+                await results.create_offer(self.session, self.user, app)
+        except results.ResultsError as error:
+            raise BadRequestException(error.message)
 
         for app, profile in rows:
-            # 1. Update application status
             app.status = "offered"
             self.session.add(app)
 
-            # 2. Add an Offer record so it's tracked explicitly
-            new_offer = Offer(
-                application_id=app.id,
-                organization_id=self.user.organization_id,
-                position_id=app.position_id,
-                status="sent",
-            )
-            self.session.add(new_offer)
-
-            # 3. Create a system log / activity log
+            # Create a system log / activity log
             log = SystemLog(
                 action="offer_sent",
-                user_id=self.user.id,
+                user_id=person_id(self.user),
                 organization_id=self.user.organization_id,
                 entity_type="candidate_application",
                 entity_id=app.id,
@@ -1553,7 +1417,9 @@ class GroupService:
             )
             self.session.add(log)
 
-            # 4. Dispatch the actual email
+        await self.session.commit()
+
+        for _, profile in rows:
             try:
                 await EmailService.send_custom_offer_email(
                     email=profile.email,
@@ -1566,7 +1432,20 @@ class GroupService:
 
                 logging.getLogger(__name__).error(f"Failed to send offer email: {e}")
 
-        await self.session.commit()
+    async def _advance_from_last_stage(self, group: CandidateGroup, apps: list[CandidateApplication]) -> None:
+        """An offer needs an advance from the last stage. An open one is decided here, by the same rules."""
+        stages = await results.group_stages(self.session, group)
+        if not stages:
+            return
+        blocked = [a.id for a in apps if a.status not in ("applied", "screening", "offered")]
+        if blocked:
+            raise results.ResultsError("not_advanced", "Rejected or held candidates can not get an offer.", blocked)
+        rows = await results.load_rows(self.session, group, stages, stages[-1], [a.id for a in apps], lock=True)
+        undecided = [r.app.id for r in rows if r.progress.decision == "undecided"]
+        if undecided:
+            await results.decide(
+                self.session, self.user, group, stages[-1].stage_type, undecided, "advanced", OLD_PAGE_REASON
+            )
 
     # ── 6. GET /recruiter/groups/export ───────────────────────────────────────
 
@@ -1584,6 +1463,10 @@ class GroupService:
                 "Assessment Status",
                 "Interview Score",
                 "Interview Status",
+                "Live Interview Score",
+                "Live Interview Status",
+                "Combined Score",
+                "Missing Stages",
                 "Meets Criteria",
                 "Verdict",
                 "Flags",
@@ -1604,7 +1487,11 @@ class GroupService:
                     c.assessment.status,
                     c.ai_interview.score if c.ai_interview.score is not None else "",
                     c.ai_interview.status,
-                    "Yes" if c.meets_criteria else "No",
+                    c.live_interview.score if c.live_interview.score is not None else "",
+                    c.live_interview.status,
+                    c.combined_score if c.combined_score is not None else "",
+                    "; ".join(results.stage_title(m) for m in c.missing_stages),
+                    "Not graded" if c.verdict == "not_graded" else "Yes" if c.meets_criteria else "No",
                     c.verdict,
                     flag_str,
                     c.status,
@@ -1615,15 +1502,25 @@ class GroupService:
     async def delete_group(self, group_id: UUID, request: GroupDeleteRequest) -> None:
         """Improved group deletion with configurable candidate actions."""
         group = await self._get_group(group_id)
-        gid_str = str(group_id)
+        await results.check_decider(self.session, self.user, group)
 
         # 1. Handle candidates
         if request.action == "reject":
-            # Reject and unlink
+            # a rejection is a decision, recorded the same as anywhere else
+            apps_res = await self.session.execute(
+                select(CandidateApplication).where(
+                    CandidateApplication.group_id == group_id,
+                    CandidateApplication.is_deleted == False,
+                    CandidateApplication.status.notin_(["rejected", "offered", "hired", "withdrawn"]),
+                )
+            )
+            for app in apps_res.scalars().all():
+                await results.reject_on_archive(self.session, self.user, app, "group deleted")
+            await self.session.flush()
             await self.session.execute(
                 update(CandidateApplication)
                 .where(CandidateApplication.group_id == group_id)
-                .values(status="rejected", group_id=None)
+                .values(group_id=None)
             )
         elif request.action == "transfer" and request.transfer_group_id:
             # Move to another group
@@ -1663,7 +1560,7 @@ class GroupService:
         # 3. Log the deletion action
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action=f"group_deleted:{request.action}",
             entity_type="group",
             entity_id=group_id,
@@ -1685,6 +1582,7 @@ class GroupService:
         a duplicate final-decision email to anyone who was rejected mid-pipeline.
         """
         group = await self._get_group(group_id)
+        await results.check_decider(self.session, self.user, group)
 
         # Validate every stage is closed
         stages_res = await self.session.execute(
@@ -1700,6 +1598,7 @@ class GroupService:
             )
 
         rejected_count = 0
+        to_reject = []
         if send_rejections:
             # Resolve position title for the email
             pos_res = await self.session.execute(
@@ -1713,24 +1612,17 @@ class GroupService:
                 select(CandidateApplication).where(
                     CandidateApplication.group_id == group_id,
                     CandidateApplication.is_deleted == False,
-                    CandidateApplication.status.notin_(["rejected", "offered", "hired"]),
+                    CandidateApplication.status.notin_(["rejected", "offered", "hired", "withdrawn"]),
                 )
             )
             apps = apps_res.scalars().all()
 
-            from app.services.email import EmailService
-
+            await results.check_decider(self.session, self.user, group)
             for app in apps:
                 profile = await self.session.get(CandidateProfile, app.candidate_id)
                 if profile:
-                    try:
-                        await EmailService.send_rejection_email(
-                            profile.email, profile.full_name, position_title
-                        )
-                    except Exception:
-                        pass
-                app.status = "rejected"
-                self.session.add(app)
+                    to_reject.append((profile, position_title))
+                await results.reject_on_archive(self.session, self.user, app)
                 rejected_count += 1
 
         group.status = "archived"
@@ -1738,7 +1630,7 @@ class GroupService:
 
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action="group_archived",
             entity_type="group",
             entity_id=group_id,
@@ -1747,11 +1639,20 @@ class GroupService:
         self.session.add(log)
         await self.session.commit()
 
+        from app.services.email import EmailService
+
+        for profile, title in to_reject:
+            try:
+                await EmailService.send_rejection_email(profile.email, profile.full_name, title)
+            except Exception:
+                pass
+
         return {"rejected_count": rejected_count}
 
     async def rename_group(self, group_id: UUID, new_name: str) -> GroupDetailResponse:
         """Rename a group."""
         group = await self._get_group(group_id)
+        await results.check_decider(self.session, self.user, group)
         group.group_name = new_name
         self.session.add(group)
         await self.session.commit()
@@ -1780,9 +1681,7 @@ class GroupService:
         if not sc:
              raise NotFoundException(f"Stage '{stage_type}' not found for group")
 
-        pass_threshold = 70.0
-        if sc.acceptance_criteria and isinstance(sc.acceptance_criteria, dict):
-            pass_threshold = sc.acceptance_criteria.get("min_technical_score", 70.0)
+        pass_threshold = await results.stage_pass_mark(self.session, sc)
 
         # 2. Fetch candidates who have formally reached this stage.
         # Use inner join on CandidateStageProgress to enforce eligibility.
@@ -1816,7 +1715,7 @@ class GroupService:
             await self.session.execute(
                 select(ProctoringFlag).where(
                     ProctoringFlag.application_id.in_(app_ids),
-                    ProctoringFlag.session_type == stage_type,
+                    ProctoringFlag.session_type.in_(self._session_types_for_stage(stage_type)),
                 )
             )
             if app_ids
@@ -1904,8 +1803,9 @@ class GroupService:
                             name = dim.get("dimension_name") or dim.get("name")
                             raw = dim.get("score")
                             if name is not None and isinstance(raw, (int, float)):
-                                # anchors are 1-3; normalize to 0-100
-                                dim_sub[str(name)] = round(float(raw) / 3.0 * 100.0, 1)
+                                # same scale as the total: 1 is 0, 2 is 50, 3 is 100
+                                raw = dim.get("average", raw)
+                                dim_sub[str(name)] = round((float(raw) - 1) / 2 * 100, 1)
                     live_signals_map[row.application_id] = {
                         "auto_verdict": row.auto_verdict,
                         "overall_score_pct": float(row.overall_score_pct) if row.overall_score_pct is not None else None,
@@ -1936,24 +1836,17 @@ class GroupService:
 
         for app, cand, prog in rows:
             status = prog.status
-            score = float(prog.score) if prog and prog.score is not None else None
-            is_completed = status == "completed" or status == "failed"
-            if is_completed:
+            score = results.effective_score(prog)
+            stage_verdict = results.verdict(prog, pass_threshold)
+            if status in ("completed", "failed") and prog.grading_status != "not_completed":
                 completed += 1
                 if score is not None:
                     scores.append(score)
             else:
                 pending += 1
 
-            meets = score is not None and score >= pass_threshold if score is not None else False
-
-            # Verdict logic
-            if prog and prog.passed is True:
-                verdict = "pass"
-            elif prog and prog.passed is False:
-                verdict = "fail"
-            else:
-                verdict = "pass" if meets else ("fail" if is_completed else "pending")
+            meets = stage_verdict == "meets"
+            verdict = {"meets": "pass", "below": "fail"}.get(stage_verdict, "not_graded")
 
             app_flags = flag_map.get(app.id, [])
             mon_flags = [
@@ -1967,8 +1860,8 @@ class GroupService:
                 total_flags=len(app_flags),
                 high_cnt=high_cnt,
                 medium_cnt=medium_cnt,
-                critical_cnt=0,
-                fusion_cnt=0,
+                critical_cnt=sum(1 for f in app_flags if f.event_type in CRITICAL_EVENTS),
+                fusion_cnt=sum(1 for f in app_flags if f.event_type == "fusion_high_confidence_risk"),
             )
             integrity_counts[integrity_verdict] = integrity_counts.get(integrity_verdict, 0) + 1
 
@@ -2002,12 +1895,14 @@ class GroupService:
                     ai_recommendation=ai_signals.get("ai_recommendation"),
                     retakes_used=ai_signals.get("retakes_used"),
                     auto_verdict=live_signals.get("auto_verdict"),
-                    overall_score_pct=live_signals.get("overall_score_pct"),
+                    overall_score_pct=score if stage_type == "live_interview" else None,
+                    grading_status=prog.grading_status,
+                    decision=prog.decision,
                 )
             )
 
         flagged = sum(1 for c in candidates if c.flags)
-        avg_score = round(sum(scores) / len(scores), 1) if scores else 0.0
+        avg_score = round(sum(scores) / len(scores), 1) if scores else None
 
         return AssessmentMonitoringResponse(
             total_candidates=total,
@@ -2109,7 +2004,7 @@ class GroupService:
                     show_ai_feedback=ic.get("showAIFeedback", True),
                     recording_required=ic.get("recordingRequired", True),
                     live_flow_config=ic.get("live_flow_config"),
-                    created_by_user_id=self.user.id,
+                    created_by_user_id=person_id(self.user),
                 )
                 self.session.add(mirror_ai_cfg)
                 await self.session.flush()
@@ -2131,7 +2026,7 @@ class GroupService:
                     show_ai_feedback=ic.get("showAIFeedback", True),
                     recording_required=ic.get("recordingRequired", True),
                     live_flow_config=ic.get("live_flow_config"),
-                    created_by_user_id=self.user.id,
+                    created_by_user_id=person_id(self.user),
                 )
                 self.session.add(new_cfg)
                 await self.session.flush()
@@ -2282,7 +2177,7 @@ class GroupService:
         log = RecruiterAssignmentLog(
             organization_id=self.org_id,
             group_id=group_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action="assigned",
         )
         self.session.add(log)
@@ -2296,6 +2191,8 @@ class GroupService:
 
     async def delete_interview(self, group_id: UUID, interview_id: UUID) -> dict:
         """Removes interview ID from stage config and soft-deletes the config itself."""
+        await self._get_group(group_id)
+
         # Handle LiV2Rubric (live_ai_v2) — rubric ID is used as the interview ID in groupInterviews
         rubric_res = await self.session.execute(
             select(LiV2Rubric).where(
@@ -2400,7 +2297,7 @@ class GroupService:
     async def update_acceptance_criteria(
         self, group_id: UUID, data: AcceptanceCriteriaUpdate
     ) -> AcceptanceCriteriaUpdateResponse:
-        await self._get_group(group_id)
+        group = await self._get_group(group_id)
 
         # Update criteria on ALL stage configs for this group
         sc_res = await self.session.execute(
@@ -2415,15 +2312,24 @@ class GroupService:
         }
 
         for sc in stages:
-            existing = sc.acceptance_criteria or {}
-            existing.update(criteria_dict)
-            sc.acceptance_criteria = existing
+            # a new dict, because a changed json object in place is not saved
+            sc.acceptance_criteria = {**(sc.acceptance_criteria or {}), **criteria_dict}
             self.session.add(sc)
+        await self.session.flush()
+        for sc in stages:
+            # the live interview keeps its own mark
+            if sc.stage_type != "live_interview" and sc.state != "inactive":
+                try:
+                    await results.set_pass_mark(
+                        self.session, self.user, group, sc.stage_type, data.minimum_technical_score
+                    )
+                except results.ResultsError as error:
+                    raise BadRequestException(error.message)
 
         # Log
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action="acceptance_criteria_updated",
             entity_type="group",
             entity_id=group_id,
@@ -2466,7 +2372,7 @@ class GroupService:
 
         note = RecruiterNote(
             application_id=data.application_id,
-            author_id=self.user.id,
+            author_id=person_id(self.user),
             content=content,
         )
         self.session.add(note)
@@ -2474,6 +2380,27 @@ class GroupService:
         await self.session.refresh(note)
 
         return CandidateNoteResponse(status=1, note_id=note.id)
+
+    async def list_candidate_notes(self, application_id: UUID) -> list[dict]:
+        app = await self.session.get(CandidateApplication, application_id)
+        if not app or app.organization_id != self.org_id:
+            raise NotFoundException("Application not found")
+        res = await self.session.execute(
+            select(RecruiterNote, OrganizationUser)
+            .outerjoin(OrganizationUser, RecruiterNote.author_id == OrganizationUser.id)
+            .where(RecruiterNote.application_id == application_id)
+            .order_by(RecruiterNote.created_at)
+        )
+        return [
+            {
+                "id": note.id,
+                "content": note.content,
+                # an admin has no user row
+                "author_name": f"{user.first_name} {user.last_name}".strip() if user else None,
+                "created_at": note.created_at,
+            }
+            for note, user in res.all()
+        ]
 
     # ── 11. GET /candidate/details ───────────────────────────────────────────
 
@@ -2509,17 +2436,19 @@ class GroupService:
         if app_row:
             app_obj, pos_obj = app_row
             position_title = pos_obj.job_title if pos_obj else None
-            resume_link = app_obj.resume_url
+            resume_link = sign_media(app_obj.resume_url)
 
         # Scores — aggregate from stage progress
-        assess_score = 0
-        interview_score = 0
-        live_interview_score = 0
-        github_score = 0
+        # none means not graded, which is not the same as zero
+        assess_score: float | None = None
+        interview_score: float | None = None
+        live_interview_score: float | None = None
+        github_score: int | None = None
 
         live_interview_session_id: UUID | None = None
         live_interview_status = "not-started"
         live_interview_verdict = None
+        review_reason = None
 
         if app_row:
             app_obj = app_row[0]
@@ -2533,14 +2462,18 @@ class GroupService:
                 .where(
                     CandidateStageProgress.application_id == app_obj.id,
                 )
+                .order_by(GroupStageConfig.stage_order)
             )
             for p, s_type in prog_res.all():
-                if s_type == "assessment" and p.score is not None:
-                    assess_score = int(p.score)
-                elif s_type in ("ai_interview", "interview") and p.score is not None:
-                    interview_score = int(p.score)
-                elif s_type == "live_interview" and p.score is not None:
-                    live_interview_score = int(p.score)
+                review_reason = results.review_reason(p) or review_reason
+                stage_score = results.effective_score(p)
+                if stage_score is not None:
+                    if s_type == "assessment":
+                        assess_score = stage_score
+                    elif s_type in ("ai_interview", "interview"):
+                        interview_score = stage_score
+                    elif s_type == "live_interview":
+                        live_interview_score = stage_score
 
                 if s_type == "live_interview":
                     live_interview_status = p.status
@@ -2568,16 +2501,9 @@ class GroupService:
         if gh and gh.contribution_score is not None:
             github_score = int(gh.contribution_score)
 
-        overall = 0
-        parts = []
-        if assess_score:
-            parts.append(assess_score)
-        if interview_score:
-            parts.append(interview_score)
-        if github_score:
-            parts.append(github_score)
-        if parts:
-            overall = int(sum(parts) / len(parts))
+        overall = None
+        if app_row and app_row[0].group_id:
+            overall = await results.group_combined_score(self.session, app_row[0])
 
         return CandidateDetailResponse(
             Name=cand.full_name,
@@ -2591,11 +2517,12 @@ class GroupService:
                 Interview=interview_score,
                 Github=github_score,
             ),
+            review_reason=review_reason,
             **{"Resume Link": resume_link},
             liveInterviewData=LiveInterviewData(
                 sessionId=live_interview_session_id,
                 status=live_interview_status,
-                score=live_interview_score if live_interview_score else None,
+                score=live_interview_score,
                 verdict=live_interview_verdict,
             ),
         )
@@ -2796,7 +2723,8 @@ class GroupService:
         fusion_cnt: int,
     ) -> tuple[str, bool]:
         if critical_cnt > 0 or fusion_cnt > 0 or high_cnt >= 2 or medium_cnt >= 4:
-            return "confirmed_cheating", True
+            # software never confirms cheating, a person does
+            return "suspicious_review", False
         if high_cnt >= 1 or medium_cnt >= 2 or total_flags >= 3:
             return "suspicious_review", False
         if total_flags == 0:
@@ -2849,14 +2777,7 @@ class GroupService:
                         COUNT(*) FILTER (WHERE pf.severity = 'medium') AS medium_cnt,
                         COUNT(*) FILTER (WHERE pf.severity = 'low') AS low_cnt,
                         COUNT(*) FILTER (
-                            WHERE pf.event_type IN (
-                                'paste_attempt',
-                                'paste_shortcut',
-                                'multi_face_detected',
-                                'voice_mismatch',
-                                'speaker_mismatch',
-                                'fusion_high_confidence_risk'
-                            )
+                            WHERE pf.event_type = ANY(:critical_events)
                         ) AS critical_cnt,
                         COUNT(*) FILTER (WHERE pf.event_type = 'fusion_high_confidence_risk') AS fusion_cnt,
                         (ARRAY_AGG(pf.event_type ORDER BY pf.created_at DESC) FILTER (WHERE pf.flag_id IS NOT NULL))[1] AS latest_event_type,
@@ -2890,6 +2811,7 @@ class GroupService:
                     "group_id": group_id,
                     "org_id": self.org_id,
                     "stage_type": stage_key,
+                    "critical_events": list(CRITICAL_EVENTS),
                 },
             )
 
@@ -3100,8 +3022,9 @@ class GroupService:
             self.session.add(profile)
 
             # 3. Send plaintext credentials via email (email + password + login URL)
+            status = "failed"
             try:
-                await EmailService.send_group_credentials_email(
+                status = await EmailService.send_group_credentials_email(
                     email=profile.email,
                     name=profile.full_name,
                     group_name=group.group_name,
@@ -3121,8 +3044,8 @@ class GroupService:
                 recipient_email=profile.email,
                 subject="EraMatch - Your New Group Credentials",
                 template_type="group_credentials",
-                status="sent",
-                sent_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                status=status,
+                sent_at=datetime.now(timezone.utc).replace(tzinfo=None) if status == "sent" else None,
             )
             self.session.add(email_log)
 
@@ -3152,7 +3075,7 @@ class GroupService:
             assigned_hr_id=position.assigned_hr_id,
             assigned_tech_id=position.assigned_tech_id,
             status="On Hold",
-            created_by_user_id=self.user.id,
+            created_by_user_id=person_id(self.user),
         )
         self.session.add(group)
         await self.session.flush()
@@ -3177,7 +3100,7 @@ class GroupService:
         # 4. Audit Log
         log = SystemLog(
             organization_id=self.org_id,
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             action="group_created",
             entity_type="group",
             entity_id=group.id,
@@ -3218,6 +3141,8 @@ class GroupService:
     async def update_group(self, group_id: UUID, data: GroupUpdateRequest) -> GroupDetailResponse:
         """Update a group."""
         group = await self._get_group(group_id)
+        if data.name or data.status:
+            await results.check_decider(self.session, self.user, group)
 
         # Only technical recruiters can modify the filtration flow
         if data.filtration_flow is not None:
@@ -3427,7 +3352,7 @@ class GroupService:
             job = GitHubAnalysisJob(
                 organization_id=self.org_id,
                 candidate_id=profile.id,
-                created_by_user_id=self.user.id,
+                created_by_user_id=person_id(self.user),
                 status="pending",
                 github_url=github_url,
             )
@@ -3459,193 +3384,55 @@ class GroupService:
         current_stage_type: str | None = None,
         reason: str | None = None,
     ) -> None:
-        """Progress, reject, or hold candidates in bulk."""
+        """Old page: progress, reject or hold the selected candidates, and nobody else."""
+        group = await self._get_group(group_id)
+
         if not application_ids:
             return
-
-        status_map = {
-            "progress": "screening",
-            "passed": "screening",
+        decision = {
+            "progress": "advanced",
+            "passed": "advanced",
             "reject": "rejected",
-            "hold": "holded",
-        }
-        new_status = status_map.get(action, "screening")
+            "hold": "held",
+        }.get(action)
+        if decision is None:
+            raise BadRequestException(f"Unknown action '{action}'")
 
-
-        # 1. Identify the source stage
-        source_stage = None
+        stages = await results.group_stages(self.session, group)
         if current_stage_type:
-            # Frontend uses dashes, backend uses underscores
-            normalized_type = current_stage_type.lower().replace("-", "_")
-            res = await self.session.execute(
-                select(GroupStageConfig).where(
-                    GroupStageConfig.group_id == group_id,
-                    GroupStageConfig.stage_type == normalized_type,
-                )
-            )
-            source_stage = res.scalars().first()
+            stage = results.pick_stage(stages, current_stage_type)
+        else:
+            stage = next((s for s in stages if s.state == "active"), None)
+        if stage is None:
+            raise BadRequestException("Choose the stage these candidates are in.")
 
-        if not source_stage:
-            # Fallback to current global active stage
-            active_stage_res = await self.session.execute(
-                select(GroupStageConfig).where(
-                    GroupStageConfig.group_id == group_id,
-                    GroupStageConfig.state == "active",
-                )
+        mails = []
+        try:
+            await results.decide(
+                self.session, self.user, group, stage.stage_type, application_ids, decision, reason or OLD_PAGE_REASON
             )
-            source_stage = active_stage_res.scalars().first()
-
-        # 2. Identify the next stage in flow (if progressing)
-        next_stage = None
-        if action in ["progress", "passed"] and source_stage:
-            next_stage_res = await self.session.execute(
-                select(GroupStageConfig)
-                .where(
-                    GroupStageConfig.group_id == group_id,
-                    GroupStageConfig.stage_order > source_stage.stage_order,
-                    GroupStageConfig.state != "inactive",
+            upcoming = next((s for s in stages if s.stage_order > stage.stage_order), None)
+            if decision == "advanced" and upcoming is not None and upcoming.state == "active":
+                # the old page has no send button, so a late batch is invited right away
+                _, mails = await results.send_outcomes(
+                    self.session, self.user, group, stage.stage_type, application_ids
                 )
-                .order_by(GroupStageConfig.stage_order.asc())
-                .limit(1)
-            )
-            next_stage = next_stage_res.scalars().first()
+        except results.ResultsError as error:
+            raise BadRequestException(error.message)
 
-        # 3. Process each application
         for app_id in application_ids:
-            app = await self.session.get(CandidateApplication, app_id)
-            if app and app.group_id == group_id:
-                old_status = app.status
-                app.status = new_status
-                self.session.add(app)
-
-                # Update status in the source stage
-                if source_stage:
-                    prog_res = await self.session.execute(
-                        select(CandidateStageProgress).where(
-                            CandidateStageProgress.application_id == app.id,
-                            CandidateStageProgress.stage_id == source_stage.stage_id,
-                        )
-                    )
-                    prog = prog_res.scalars().first()
-                    if prog:
-                        if action in ["progress", "passed"]:
-                            prog.status = "completed"
-                            prog.passed = True
-                        elif action == "reject":
-                            prog.status = "completed"
-                            prog.passed = False
-                        self.session.add(prog)
-                    elif action in ["progress", "passed"]:
-                        # If no record exists but we're progressing, create a completed record
-                        prog = CandidateStageProgress(
-                            application_id=app.id,
-                            stage_id=source_stage.stage_id,
-                            status="completed",
-                            passed=True,
-                            session_type=(source_stage.stage_type if getattr(source_stage, 'stage_type', None) else None),
-                        )
-                        self.session.add(prog)
-
-                # Initialize record for the NEXT stage so counts reflect correctly
-                if next_stage:
-                    # Check if already initialized
-                    n_prog_res = await self.session.execute(
-                        select(CandidateStageProgress).where(
-                            CandidateStageProgress.application_id == app.id,
-                            CandidateStageProgress.stage_id == next_stage.stage_id,
-                        )
-                    )
-                    n_prog = n_prog_res.scalars().first()
-                    if not n_prog:
-                        n_prog = CandidateStageProgress(
-                            application_id=app.id,
-                            stage_id=next_stage.stage_id,
-                            status="unlocked",  # Awaiting start
-                        )
-                        self.session.add(n_prog)
-
-                # Log transition
-                transition = PipelineTransition(
-                    application_id=app.id,
-                    organization_id=self.org_id,
-                    from_status=old_status,
-                    to_status=new_status,
-                    triggered_by_user_id=self.user.id,
-                    reason=reason,
-                )
-                self.session.add(transition)
-
-                # System log
-                log = SystemLog(
+            self.session.add(
+                SystemLog(
                     action=f"bulk_{action}",
-                    user_id=self.user.id,
+                    user_id=person_id(self.user),
                     organization_id=self.org_id,
                     entity_type="candidate_application",
-                    entity_id=app.id,
-                    details={
-                        "reason": reason,
-                        "stage": source_stage.stage_type if source_stage else "unknown",
-                    },
-                )
-                self.session.add(log)
-
-        # 4. Auto-hold for unselected candidates (if progressing)
-        if action == "progress" and source_stage:
-            # Find all candidates in this group who have reached this stage or were assigned to it but were not selected
-            # Use a slightly broader query to catch anyone "pending" or "completed" but not chosen.
-            unselected_query = (
-                select(CandidateApplication)
-                .join(CandidateStageProgress, (CandidateStageProgress.application_id == CandidateApplication.id) & (CandidateStageProgress.stage_id == source_stage.stage_id))
-                .where(
-                    CandidateApplication.group_id == group_id,
-                    CandidateApplication.id.not_in(application_ids),
-                    CandidateApplication.status != "rejected"
+                    entity_id=app_id,
+                    details={"reason": reason, "stage": stage.stage_type},
                 )
             )
-            unselected_res = await self.session.execute(unselected_query)
-            unselected_apps = unselected_res.scalars().all()
-            
-            for u_app in unselected_apps:
-                old_u_status = u_app.status
-                u_app.status = "holded"
-                self.session.add(u_app)
-                
-                # Update progress in source stage to 'failed'
-                u_prog_res = await self.session.execute(
-                    select(CandidateStageProgress).where(
-                        CandidateStageProgress.application_id == u_app.id,
-                        CandidateStageProgress.stage_id == source_stage.stage_id
-                    )
-                )
-                u_prog = u_prog_res.scalars().first()
-                if u_prog:
-                    u_prog.status = "completed"
-                    u_prog.passed = False
-                    self.session.add(u_prog)
-                
-                # Log transition
-                u_transition = PipelineTransition(
-                    application_id=u_app.id,
-                    organization_id=self.org_id,
-                    from_status=old_u_status,
-                    to_status="holded",
-                    triggered_by_user_id=self.user.id,
-                    reason=f"Moved to Holded: Not selected for progression from stage: {source_stage.stage_name}"
-                )
-                self.session.add(u_transition)
-                
-                # System log
-                u_log = SystemLog(
-                    action="automatic_hold",
-                    user_id=self.user.id,
-                    organization_id=self.org_id,
-                    entity_type="candidate_application",
-                    entity_id=u_app.id,
-                    details={"reason": "Not selected for progression", "stage": source_stage.stage_type}
-                )
-                self.session.add(u_log)
-
         await self.session.commit()
+        await results.deliver(mails)
 
     async def preview_bulk_progress(
         self,
@@ -3654,74 +3441,10 @@ class GroupService:
         action: str,
         current_stage_type: str | None = None,
     ) -> dict:
-        """Returns a dry-run preview of bulk_progress without committing changes."""
-        from app.schemas.group import BulkProgressPreview, BulkProgressPreviewCandidate
-
-        if action not in ("progress", "passed"):
-            return {"selected_count": len(application_ids), "auto_hold_count": 0, "auto_hold_candidates": []}
-
-        # Resolve source stage
-        source_stage = None
-        if current_stage_type:
-            normalized_type = current_stage_type.lower().replace("-", "_")
-            res = await self.session.execute(
-                select(GroupStageConfig).where(
-                    GroupStageConfig.group_id == group_id,
-                    GroupStageConfig.stage_type == normalized_type,
-                )
-            )
-            source_stage = res.scalars().first()
-        if not source_stage:
-            active_res = await self.session.execute(
-                select(GroupStageConfig).where(
-                    GroupStageConfig.group_id == group_id,
-                    GroupStageConfig.state == "active",
-                )
-            )
-            source_stage = active_res.scalars().first()
-
-        if not source_stage:
-            return {"selected_count": len(application_ids), "auto_hold_count": 0, "auto_hold_candidates": []}
-
-        # Find candidates who would be auto-held (not in selection, have stage progress, not rejected)
-        unselected_res = await self.session.execute(
-            select(CandidateApplication, CandidateProfile)
-            .join(
-                CandidateStageProgress,
-                (CandidateStageProgress.application_id == CandidateApplication.id)
-                & (CandidateStageProgress.stage_id == source_stage.stage_id),
-            )
-            .join(CandidateProfile, CandidateProfile.id == CandidateApplication.candidate_id)
-            .where(
-                CandidateApplication.group_id == group_id,
-                CandidateApplication.id.not_in(application_ids),
-                CandidateApplication.status != "rejected",
-            )
-        )
-        rows = unselected_res.all()
-
-        auto_hold_candidates = []
-        for app, profile in rows:
-            # Get score from stage progress
-            score_res = await self.session.execute(
-                select(CandidateStageProgress.score).where(
-                    CandidateStageProgress.application_id == app.id,
-                    CandidateStageProgress.stage_id == source_stage.stage_id,
-                )
-            )
-            score = score_res.scalars().first()
-            auto_hold_candidates.append(
-                BulkProgressPreviewCandidate(
-                    application_id=app.id,
-                    name=profile.full_name or "Unknown",
-                    score=float(score) if score is not None else None,
-                )
-            )
-
+        """Only the selected candidates change, so nobody is held automatically any more."""
+        await self._get_group(group_id)
         return BulkProgressPreview(
-            selected_count=len(application_ids),
-            auto_hold_count=len(auto_hold_candidates),
-            auto_hold_candidates=auto_hold_candidates,
+            selected_count=len(application_ids), auto_hold_count=0, auto_hold_candidates=[]
         )
 
     async def resolve_held_candidates(
@@ -3730,93 +3453,36 @@ class GroupService:
         actions: list,
     ) -> None:
         """Reject or reactivate candidates currently on hold in a group."""
-        from app.schemas.group import HoldResolveAction
-
-        # Find the currently active stage (needed for reactivation)
-        active_stage_res = await self.session.execute(
-            select(GroupStageConfig).where(
-                GroupStageConfig.group_id == group_id,
-                GroupStageConfig.state == "active",
-            )
-        )
-        active_stage = active_stage_res.scalars().first()
+        group = await self._get_group(group_id)
+        stages = await results.group_stages(self.session, group)
+        mails = []
 
         for item in actions:
             app = await self.session.get(CandidateApplication, item.application_id)
             if not app or app.group_id != group_id or app.status != "holded":
                 continue
-
-            old_status = app.status
-
-            if item.action == "reject":
-                app.status = "rejected"
-                self.session.add(app)
-
-                # Send rejection notification
-                profile_res = await self.session.execute(
-                    select(CandidateProfile).where(
-                        CandidateProfile.id == app.candidate_id
+            held = await results.held_stage(self.session, stages, app.id)
+            if held is None:
+                raise BadRequestException("This candidate has no stage to return to.")
+            try:
+                if item.action == "reject":
+                    await results.decide(
+                        self.session, self.user, group, held.stage_type, [app.id], "rejected", OLD_PAGE_REASON
                     )
-                )
-                profile = profile_res.scalars().first()
-                if profile:
-                    self.session.add(
-                        Notification(
-                            organization_id=self.org_id,
-                            recipient_candidate_id=profile.id,
-                            type="application_rejected",
-                            title="Application Update",
-                            message="Thank you for your interest. Unfortunately, your application has not been selected to proceed at this time.",
-                            data={"group_id": str(group_id), "application_id": str(app.id)},
-                        )
-                    )
-
-            elif item.action == "reactivate":
-                if not active_stage:
-                    raise BadRequestException(
-                        "No active stage to reactivate into. Start a stage first."
-                    )
-                app.status = "screening"
-                self.session.add(app)
-
-                # Unlock or create progress record for the active stage
-                prog_res = await self.session.execute(
-                    select(CandidateStageProgress).where(
-                        CandidateStageProgress.application_id == app.id,
-                        CandidateStageProgress.stage_id == active_stage.stage_id,
-                    )
-                )
-                prog = prog_res.scalars().first()
-                if prog:
-                    if prog.status in ("locked",):
-                        prog.status = "unlocked"
-                        prog.unlocked_at = datetime.now(timezone.utc).replace(tzinfo=None)
-                        self.session.add(prog)
+                    _, sent = await results.send_outcomes(self.session, self.user, group, held.stage_type, [app.id])
+                    mails += sent
+                elif item.action == "reactivate":
+                    # back to an open decision in the stage they were held in
+                    await results.undo(self.session, self.user, group, held.stage_type, [app.id])
                 else:
-                    self.session.add(
-                        CandidateStageProgress(
-                            application_id=app.id,
-                            stage_id=active_stage.stage_id,
-                            status="unlocked",
-                            unlocked_at=datetime.now(timezone.utc).replace(tzinfo=None),
-                        )
-                    )
+                    raise BadRequestException(f"Unknown action '{item.action}'")
+            except results.ResultsError as error:
+                raise BadRequestException(error.message)
 
-            # Log transition
-            self.session.add(
-                PipelineTransition(
-                    application_id=app.id,
-                    organization_id=self.org_id,
-                    from_status=old_status,
-                    to_status=app.status,
-                    triggered_by_user_id=self.user.id,
-                    reason=f"Held candidate resolved: {item.action}",
-                )
-            )
             self.session.add(
                 SystemLog(
                     action=f"held_candidate_{item.action}",
-                    user_id=self.user.id,
+                    user_id=person_id(self.user),
                     organization_id=self.org_id,
                     entity_type="candidate_application",
                     entity_id=app.id,
@@ -3825,9 +3491,12 @@ class GroupService:
             )
 
         await self.session.commit()
+        await results.deliver(mails)
 
     async def reset_stages(self, group_id: UUID) -> dict:
         """DEV ONLY — resets all stage progress for a group back to initial state."""
+        await self._get_group(group_id)
+
         # Reset stage configs
         stages_res = await self.session.execute(
             select(GroupStageConfig).where(GroupStageConfig.group_id == group_id)
@@ -3853,7 +3522,17 @@ class GroupService:
                     CandidateStageProgress.application_id.in_(app_ids)
                 )
             )
+            by_id = {a.id: a for a in apps}
             for prog in prog_res.scalars().all():
+                results.add_event(
+                    self.session, by_id[prog.application_id], prog.stage_id, "stage_reset",
+                    results.effective_score(prog), None, user=self.user,
+                )
+                if prog.grading_status != "not_started":
+                    results.add_event(
+                        self.session, by_id[prog.application_id], prog.stage_id, "grading_status",
+                        prog.grading_status, "not_started", user=self.user,
+                    )
                 await self.session.delete(prog)
 
         # Reset application statuses back to screening
@@ -3901,8 +3580,22 @@ class GroupService:
             )
         )
         application = app_res.scalars().first()
-        if not application:
+        if not application or application.group_id != group_id:
             raise NotFoundException("Candidate application not found")
+        if application.status in ("rejected", "holded", "withdrawn"):
+            raise BadRequestException("This candidate is not moving forward, so no interview can be opened.")
+
+        # one waiting session per person, a second click must not add another
+        waiting = await self.session.execute(
+            select(LiV2Session.id).where(
+                LiV2Session.application_id == data.application_id,
+                LiV2Session.group_id == group_id,
+                LiV2Session.state == "pending",
+            )
+        )
+        existing = waiting.scalars().first()
+        if existing:
+            return {"status": "success", "session_id": str(existing)}
 
         room_name = f"li-v2-{secrets.token_hex(6)}"
 
@@ -3936,7 +3629,7 @@ class GroupService:
             prog = prog_res.scalars().first()
             if prog:
                 prog.status = "unlocked"
-                prog.unlocked_at = datetime.now(timezone.utc)
+                prog.unlocked_at = results.now()
                 prog.session_id = new_session.id
                 prog.session_type = "live_interview"
                 self.session.add(prog)
@@ -3944,7 +3637,7 @@ class GroupService:
         # Log activity
         log = SystemLog(
             action="interview_scheduled",
-            user_id=self.user.id,
+            user_id=person_id(self.user),
             organization_id=self.org_id,
             entity_type="candidate_application",
             entity_id=data.application_id,
@@ -3966,6 +3659,8 @@ class GroupService:
     ) -> ActivityLogResponse:
         """Return chronological activity log for the group by merging system_logs,
         recruiter_assignment_logs and pipeline_transitions."""
+
+        await self._get_group(group_id)
 
         gid_str = str(group_id)
 

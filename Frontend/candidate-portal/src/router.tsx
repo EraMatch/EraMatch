@@ -5,7 +5,8 @@ import { CandidateDashboard } from './components/CandidateDashboard';
 import { TechnicalAssessmentFlow } from './components/TechnicalAssessmentFlow';
 import { RecordedInterviewFlow } from './components/RecordedInterviewFlow';
 import { LiveInterviewFlow } from './components/LiveInterviewFlow';
-import { InterviewMonitoringPage } from './components/InterviewMonitoringPage';
+import { ConsentGate } from './components/ConsentGate';
+import { OutcomesPage } from './components/OutcomesPage';
 
 // Error Page Component
 const ErrorPage = () => (
@@ -104,33 +105,32 @@ export const router = createBrowserRouter([
         errorElement: <ErrorPage />,
     },
     {
-        path: "/testing",
-        element: <CandidateDashboardWrapper />,
+        path: "/outcomes",
+        element: <OutcomesPage />,
         errorElement: <ErrorPage />,
     },
+    // shortcuts into every stage, for development only
+    ...(import.meta.env.DEV
+        ? [{ path: "/testing", element: <CandidateDashboardWrapper />, errorElement: <ErrorPage /> }]
+        : []),
     {
         path: "/assessment/technical",
-        element: <TechnicalAssessmentWrapper />,
+        element: <ConsentGate><TechnicalAssessmentWrapper /></ConsentGate>,
         errorElement: <ErrorPage />,
     },
     {
         path: "/assessment/recorded",
-        element: <RecordedInterviewWrapper />,
+        element: <ConsentGate><RecordedInterviewWrapper /></ConsentGate>,
         errorElement: <ErrorPage />,
     },
     {
         path: "/assessment/live",
-        element: <LiveInterviewWrapper />,
+        element: <ConsentGate><LiveInterviewWrapper /></ConsentGate>,
         errorElement: <ErrorPage />,
     },
     {
         path: "/interview/video",
-        element: <RecordedInterviewWrapper />,
-        errorElement: <ErrorPage />,
-    },
-    {
-        path: "/monitoring",
-        element: <InterviewMonitoringPage />,
+        element: <ConsentGate><RecordedInterviewWrapper /></ConsentGate>,
         errorElement: <ErrorPage />,
     },
 ]);

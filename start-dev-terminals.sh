@@ -16,7 +16,8 @@ SERVICES=(
   "Recruiter Portal|cd '$ROOT_DIR/Frontend/recruiter-portal' && npm run dev"
   "Candidate Portal|cd '$ROOT_DIR/Frontend/candidate-portal' && npm run dev"
   "AI Service|source '$VENV_ACTIVATE' && cd '$ROOT_DIR/ai-service' && uvicorn main:app --reload --port 8001"
-  "Celery Worker|source '$VENV_ACTIVATE' && cd '$ROOT_DIR/backend' && celery -A worker.celery_app worker --loglevel=info"
+  "Celery Worker|source '$VENV_ACTIVATE' && cd '$ROOT_DIR/backend' && celery -A worker.celery_app worker --loglevel=info -Q quick -B -n backend@%h"
+  "Celery Slow Worker|source '$VENV_ACTIVATE' && cd '$ROOT_DIR/backend' && celery -A worker.celery_app worker --loglevel=info -Q slow -n backend-slow@%h"
   "AI Celery Worker|source '$VENV_ACTIVATE' && cd '$ROOT_DIR/ai-service' && celery -A worker.celery_app worker --loglevel=info"
 )
 

@@ -39,6 +39,123 @@ jobs:
             tests/candidate-view/unit_testing/testing_functionality/test_coding_solve_simulation.py \
             -v --tb=short --no-header -q
 
+      - name: Run backend auth tests
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/test
+        run: python -m pytest tests/unit -v --tb=short --no-header -q
+
+  # ─────────────────────────────────────────────────────────
+  # Migrations — build a database from scratch and compare it with the models
+  # ─────────────────────────────────────────────────────────
+  database-migrations:
+    name: Database Migrations
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install --quiet -e ".[dev]"
+
+      - name: Test migrations and results
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/postgres
+          MIGRATION_TEST_SERVER: postgresql://test:test@localhost:5432
+        run: python -m pytest tests/migrations tests/access tests/database tests/integration/test_mcp_api.py --tb=short --no-header -q
+
+      - name: Test milestones end to end with a fake ai
+        working-directory: backend
+        timeout-minutes: 5
+        env:
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/postgres
+          MIGRATION_TEST_SERVER: postgresql://test:test@localhost:5432
+        run: python -m pytest tests/milestones --tb=short --no-header -q
+
+      - name: Test analytics and question bank
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/postgres
+          ANALYTICS_TEST_DB: postgresql://test:test@localhost:5432/postgres
+          TEST_DATABASE_URL: postgresql://test:test@localhost:5432/postgres
+        run: |
+          python -m app.db.migrations upgrade
+          python -m pytest tests/analytics tests/integration/test_question_bank_flow.py --tb=short --no-header -q
+
+  # ─────────────────────────────────────────────────────────
+  # AI service tests — only the light dependencies, no ML models
+  # ─────────────────────────────────────────────────────────
+  ai-service-auth:
+    name: AI Service
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --quiet fastapi "uvicorn[standard]" pydantic-settings python-dotenv PyJWT \
+            httpx pytest python-multipart "numpy<2" ollama "celery[redis]" \
+            "opencv-python-headless<4.12" aiofiles
+
+      # left out: test_behavioral.py needs torch, test_interviewer_agent.py imports
+      # prompt helpers that the worker no longer has
+      - name: Run tests
+        working-directory: ai-service
+        run: >
+          python -m pytest tests --tb=short --no-header -q
+          --ignore=tests/test_behavioral.py --ignore=tests/test_interviewer_agent.py
+
+  # ─────────────────────────────────────────────────────────
+  # MCP server — runs on its own, no backend needed
+  # ─────────────────────────────────────────────────────────
+  mcp-server:
+    name: MCP Server
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        working-directory: mcp-server
+        run: |
+          python -m pip install --upgrade pip
+          pip install --quiet -r requirements-dev.txt
+
+      - name: Run tests
+        working-directory: mcp-server
+        run: python -m pytest --tb=short --no-header -q
+
   # ─────────────────────────────────────────────────────────
   # Frontend builds — verify both portals compile
   # ─────────────────────────────────────────────────────────
@@ -60,13 +177,17 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: ${{ matrix.portal.path }}/package-lock.json
 
       - name: Install dependencies
         working-directory: ${{ matrix.portal.path }}
         run: npm ci --silent
+
+      - name: Test ${{ matrix.portal.name }}
+        working-directory: ${{ matrix.portal.path }}
+        run: npm test
 
       - name: Build ${{ matrix.portal.name }}
         working-directory: ${{ matrix.portal.path }}

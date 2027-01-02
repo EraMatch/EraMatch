@@ -5,10 +5,11 @@ Endpoints for candidate login, dashboard, and assessments.
 These are used by the candidate-portal frontend.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from sqlmodel import select
 
 from app.api.deps import DbSession, CurrentCandidate
+from app.core.ai_service import PROCTORING_TOKEN_TTL_SECONDS, create_proctoring_token
 from app.services import CandidateAuthService
 from app.schemas import (
     CandidateLoginRequest,
@@ -18,7 +19,6 @@ from app.schemas import (
 )
 from app.models import (
     LiV2Session,
-    LiV2Evaluation,
     CandidateApplication,
     CandidateGroup,
     CandidateProfile,
@@ -36,14 +36,14 @@ router = APIRouter(prefix="/candidate", tags=["Candidate Portal"])
 
 
 @router.post("/login", response_model=TokenResponse)
-async def candidate_login(data: CandidateLoginRequest, session: DbSession):
+async def candidate_login(data: CandidateLoginRequest, session: DbSession, request: Request):
     """
     Candidate login with username and password.
     
     Returns access and refresh tokens.
     """
     service = CandidateAuthService(session)
-    return await service.login(data.username, data.password)
+    return await service.login(data.username, data.password, request.client.host)
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -61,6 +61,17 @@ async def get_candidate_me(candidate: CurrentCandidate):
     Get current authenticated candidate profile.
     """
     return candidate
+
+
+@router.post("/proctoring-token")
+async def issue_proctoring_token(candidate: CurrentCandidate):
+    """
+    Issue a short-lived token for the AI service proctoring endpoints.
+    """
+    return {
+        "token": create_proctoring_token(candidate.id),
+        "expires_in": PROCTORING_TOKEN_TTL_SECONDS,
+    }
 
 
 # =============================================================================
@@ -161,12 +172,7 @@ async def get_candidate_live_interview(
     db: DbSession,
 ):
     """
-    Returns the candidate's own LiV2 session with evaluation if complete.
-
-    Handles three states:
-    - No session yet → null session/evaluation
-    - Session completed but evaluation pending → session data + status "grading"
-    - Evaluation complete → full session + evaluation data
+    Returns the candidate's own LiV2 session, without any grading.
     """
     app_stmt = (
         select(CandidateApplication)
@@ -203,12 +209,6 @@ async def get_candidate_live_interview(
     if not liv2_session:
         return _empty_response()
 
-    eval_stmt = select(LiV2Evaluation).where(
-        LiV2Evaluation.session_id == liv2_session.id
-    )
-    eval_result = await db.execute(eval_stmt)
-    evaluation = eval_result.scalar_one_or_none()
-
     group_stmt = select(CandidateGroup).where(CandidateGroup.id == application.group_id)
     group_result = await db.execute(group_stmt)
     group = group_result.scalar_one_or_none()
@@ -227,27 +227,8 @@ async def get_candidate_live_interview(
     profile = profile_result.scalar_one_or_none()
     candidate_name = profile.full_name if profile else ""
 
-    eval_data = None
-    status = None
-    estimated_time = None
-
-    if evaluation and evaluation.judged_at:
-        eval_data = {
-            "overall_score_pct": evaluation.overall_score_pct,
-            "auto_verdict": evaluation.auto_verdict,
-            "meets_criteria": evaluation.meets_criteria,
-            "coverage_ratio": float(evaluation.coverage_ratio)
-            if evaluation.coverage_ratio
-            else None,
-            "dimension_scores": evaluation.dimension_scores or {},
-            "evaluation_confidence": evaluation.evaluation_confidence,
-            "judged_at": evaluation.judged_at.isoformat()
-            if evaluation.judged_at
-            else None,
-        }
-    elif liv2_session.state == "completed":
-        status = "grading"
-        estimated_time = "~30 seconds remaining"
+    # the outcome is on /candidate/outcomes, once a recruiter sent it
+    status = "under_review" if liv2_session.state == "completed" else None
 
     transcript = liv2_session.transcript or []
     return {
@@ -263,11 +244,9 @@ async def get_candidate_live_interview(
         "ended_at": liv2_session.ended_at.isoformat()
         if liv2_session.ended_at
         else None,
-        "evaluation": eval_data,
         "position_name": position_name,
         "group_name": group_name,
         "status": status,
-        "estimated_time": estimated_time,
     }
 
 
@@ -281,9 +260,7 @@ def _empty_response() -> dict:
         "duration_seconds": None,
         "started_at": None,
         "ended_at": None,
-        "evaluation": None,
         "position_name": "",
         "group_name": "",
         "status": None,
-        "estimated_time": None,
     }

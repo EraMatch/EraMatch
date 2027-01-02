@@ -34,6 +34,9 @@ except ImportError:
         def __init__(self, *args, **kwargs):
             pass
 
+    def function_tool(fn=None, **kwargs):  # type: ignore
+        return fn if fn else lambda f: f
+
     AgentSession = Any  # type: ignore
     ChatContext = Any  # type: ignore
     _LIVEKIT_AVAILABLE = False

@@ -189,6 +189,7 @@ class UserPermission(BaseModel, table=True):
     can_manage_candidates: bool = Field(default=False)
     can_view_analytics: bool = Field(default=True)
     can_export_data: bool = Field(default=False)
+    technical_admin: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
     custom_permissions: dict = Field(default_factory=dict, sa_column=Column(JSONB))
 
 
@@ -421,6 +422,28 @@ class CandidateStageProgress(SQLModel, table=True):
     started_at: datetime | None = Field(default=None)
     completed_at: datetime | None = Field(default=None)
     acceptance_result: dict | None = Field(default=None, sa_column=Column(JSONB))
+    # written only by app/services/results.py, like score and passed above
+    grading_status: str = Field(
+        default="not_started", max_length=20, sa_column_kwargs={"server_default": "not_started"}
+    )
+    ai_score: Decimal | None = Field(default=None)
+    human_score: Decimal | None = Field(default=None)
+    human_score_reason: str | None = Field(default=None, sa_column=Column(Text))
+    human_score_by: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    human_score_at: datetime | None = Field(default=None)
+    pass_mark: Decimal | None = Field(default=None)
+    grading_error: str | None = Field(default=None, sa_column=Column(Text))
+    grading_meta: dict | None = Field(default=None, sa_column=Column(JSONB))
+    decision: str = Field(
+        default="undecided", max_length=20, sa_column_kwargs={"server_default": "undecided"}
+    )
+    decision_reason: str | None = Field(default=None, sa_column=Column(Text))
+    decision_by: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    decision_at: datetime | None = Field(default=None)
+    decision_sent_at: datetime | None = Field(default=None)
+    result_origin: str | None = Field(default=None, max_length=10)  # ai, human, unknown
+    # extra time given by a recruiter, also after the stage is closed
+    extended_until: datetime | None = Field(default=None)
 
 
 # =============================================================================
@@ -490,7 +513,7 @@ class RecruiterNote(BaseModel, table=True):
         sa_column=Column("note_id", PG_UUID(as_uuid=True), primary_key=True),
     )
     application_id: UUID = Field(foreign_key="candidate_applications.application_id")
-    author_id: UUID = Field(foreign_key="organization_users.user_id")
+    author_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
     content: str = Field(sa_column=Column(Text))
     tags: list | None = Field(default=None, sa_column=Column(ARRAY(String)))
     created_at: datetime = Field(default_factory=datetime.utcnow)
@@ -530,6 +553,12 @@ class QuestionBank(BaseModel, table=True):
     parent_question_id: UUID | None = Field(default=None)
     quality_score: int | None = Field(default=None)
     source: str | None = Field(default=None, max_length=50)
+    # draft | reviewed | approved, only approved ones reach assessments
+    status: str = Field(default="approved", max_length=10, sa_column_kwargs={"server_default": "approved"})
+    checks: list | None = Field(default=None, sa_column=Column(JSONB))
+    version: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
+    approved_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    approved_at: datetime | None = Field(default=None)
 
 
 class QuestionBankFavorite(BaseModel, table=True):
@@ -560,7 +589,7 @@ class QuestionImportJob(SQLModel, table=True):
         sa_column=Column("job_id", PG_UUID(as_uuid=True), primary_key=True),
     )
     organization_id: UUID = Field(foreign_key="organizations.organization_id")
-    created_by_user_id: UUID = Field(foreign_key="organization_users.user_id")
+    created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
 
     # Status lifecycle
     status: str = Field(
@@ -600,7 +629,7 @@ class GitHubAnalysisJob(SQLModel, table=True):
     )
     organization_id: UUID = Field(foreign_key="organizations.organization_id")
     candidate_id: UUID = Field(foreign_key="candidate_profiles.candidate_id")
-    created_by_user_id: UUID = Field(foreign_key="organization_users.user_id")
+    created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
 
     status: str = Field(default="pending", max_length=20)
     github_url: str | None = Field(default=None, max_length=500)
@@ -1113,7 +1142,7 @@ class RecruiterAssignmentLog(BaseModel, table=True):
     organization_id: UUID = Field(foreign_key="organizations.organization_id")
     position_id: UUID | None = Field(default=None, foreign_key="positions.position_id")
     group_id: UUID | None = Field(default=None, foreign_key="candidate_groups.group_id")
-    user_id: UUID = Field(foreign_key="organization_users.user_id")
+    user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
     action: str = Field(max_length=20)  # assigned, unassigned
     assigned_by_user_id: UUID | None = Field(
         default=None, foreign_key="organization_users.user_id"
@@ -1497,3 +1526,171 @@ class DriveIngestionSchedule(SQLModel, table=True):
 
 # Alias for OrganizationUser to maintain compatibility with existing code
 User = OrganizationUser
+
+
+class LoginAttempt(SQLModel, table=True):
+    """One password attempt that has not succeeded."""
+
+    __tablename__ = "login_attempts"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    kind: str = Field(max_length=20)
+    name: str = Field(max_length=255, index=True)
+    ip: str = Field(default="", max_length=64)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class AISetting(SQLModel, table=True):
+    """One section of an organization's AI settings. Keys are never stored."""
+
+    __tablename__ = "ai_settings"
+
+    organization_id: UUID = Field(foreign_key="organizations.organization_id", primary_key=True)
+    key: str = Field(primary_key=True, max_length=30)
+    value: dict = Field(sa_column=Column(JSONB, nullable=False))
+    updated_by: UUID = Field(foreign_key="organization_users.user_id")
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class AISettingChange(SQLModel, table=True):
+    """All settings before and after one change."""
+
+    __tablename__ = "ai_settings_history"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id", index=True)
+    action: str = Field(max_length=20)  # apply, rollback
+    before: dict = Field(sa_column=Column(JSONB, nullable=False))
+    after: dict = Field(sa_column=Column(JSONB, nullable=False))
+    updated_by: UUID = Field(foreign_key="organization_users.user_id")
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# =============================================================================
+# MCP: personal access tokens, pending actions, activity
+# =============================================================================
+
+
+class ApiToken(SQLModel, table=True):
+    __tablename__ = "api_tokens"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id")
+    # no foreign key: the organization admin login is not a row in organization_users
+    user_id: UUID = Field(index=True)
+    name: str = Field(max_length=100)
+    token_hash: str = Field(max_length=64, unique=True)
+    scope: str = Field(max_length=10)  # read, decide
+    expires_at: datetime
+    revoked_at: datetime | None = Field(default=None)
+    last_used_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class McpPendingAction(SQLModel, table=True):
+    """something an assistant prepared that the person has to confirm in the portal"""
+
+    __tablename__ = "mcp_pending_actions"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id")
+    user_id: UUID = Field(index=True)
+    kind: str = Field(max_length=20)  # note, decision
+    payload: dict = Field(default_factory=dict, sa_column=Column(JSONB))
+    status: str = Field(default="pending", max_length=20)  # pending, confirmed, discarded
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    resolved_at: datetime | None = Field(default=None)
+
+
+class McpActivity(SQLModel, table=True):
+    __tablename__ = "mcp_activity_log"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id")
+    user_id: UUID = Field(index=True)
+    token_id: UUID = Field(foreign_key="api_tokens.id")
+    tool: str = Field(max_length=60)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class GradingCheckSet(SQLModel, table=True):
+    """yes/no checks a recruiter approves before ai may grade a question."""
+
+    __tablename__ = "grading_check_sets"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "question_hash", "version", name="uq_grading_check_version"),
+    )
+
+    check_set_id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id", index=True)
+    question_hash: str = Field(max_length=64)
+    question_text: str = Field(sa_column=Column(Text, nullable=False))
+    version: int
+    status: str = Field(default="draft", max_length=20)  # draft | approved
+    checks: list = Field(sa_column=Column(JSONB, nullable=False))
+    model: str | None = Field(default=None, max_length=200)
+    prompt_version: str | None = Field(default=None, max_length=50)
+    created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    approved_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    approved_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class ApplicationEvent(SQLModel, table=True):
+    """One row per change to a result, decision or offer. Never updated."""
+
+    __tablename__ = "application_events"
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id", index=True)
+    application_id: UUID = Field(
+        foreign_key="candidate_applications.application_id", index=True
+    )
+    stage_id: UUID | None = Field(default=None, foreign_key="group_pipeline_stages.stage_id")
+    type: str = Field(max_length=40)
+    from_value: str | None = Field(default=None, sa_column=Column(Text))
+    to_value: str | None = Field(default=None, sa_column=Column(Text))
+    reason: str | None = Field(default=None, sa_column=Column(Text))
+    actor_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    actor_type: str = Field(default="system", max_length=10)  # person, system, ai
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# =============================================================================
+# CONSENT AND RETENTION
+# =============================================================================
+
+class ConsentRecord(SQLModel, table=True):
+    __tablename__ = "consent_records"
+
+    consent_id: UUID = Field(default_factory=uuid4, primary_key=True)
+    candidate_id: UUID = Field(foreign_key="candidate_profiles.candidate_id", index=True)
+    organization_id: UUID = Field(foreign_key="organizations.organization_id")
+    version: str = Field(max_length=30)
+    accepted_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class RetentionPolicy(SQLModel, table=True):
+    __tablename__ = "retention_policies"
+
+    organization_id: UUID = Field(foreign_key="organizations.organization_id", primary_key=True)
+    days: int
+    enabled: bool = Field(default=False)
+    updated_by: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class QuestionBankVersion(SQLModel, table=True):
+    """a question as it was before an edit or regenerate."""
+
+    __tablename__ = "question_bank_versions"
+
+    id: UUID = Field(
+        default_factory=uuid4,
+        sa_column=Column("version_id", PG_UUID(as_uuid=True), primary_key=True),
+    )
+    question_id: UUID = Field(foreign_key="question_bank.question_id", index=True)
+    version: int
+    snapshot: dict = Field(sa_column=Column(JSONB, nullable=False))
+    created_by_user_id: UUID | None = Field(default=None, foreign_key="organization_users.user_id")
+    created_at: datetime = Field(default_factory=datetime.utcnow)
