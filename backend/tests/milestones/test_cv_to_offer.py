@@ -58,9 +58,17 @@ async def test_from_cv_to_hired(portal, passwords, monkeypatch):
     group_id = created.json()["id"]
     group = f"/recruiter/groups/{group_id}"
     results_path = f"{group}/results"
+
+    async def group_status():
+        listed = await portal.call("hr", "get", f"/recruiter/positions/{w.position.id}/groups")
+        return next(g["status"] for g in listed.json() if g["id"] == group_id)
+
+    # the stages are the technical recruiter's job, saving them opens the group for hr
+    assert await group_status() == "On Hold"
     await portal.call(
         "tech", "patch", group, json={"filtration_flow": ["assessment", "ai-interview", "live-interview"]}
     )
+    assert await group_status() == "Live"
 
     # what each stage asks
     assessment = await w.add(Assessment(organization_id=w.org.id, title="screening", passing_score=70))
