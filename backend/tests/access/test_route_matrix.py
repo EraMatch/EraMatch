@@ -7,6 +7,7 @@ import re
 import uuid
 from pathlib import Path
 
+import fastapi.routing
 import pytest
 from sqlalchemy import text
 from world import add_interview, make_org
@@ -54,9 +55,11 @@ def guard(route):
 
 
 def routes():
+    # newer fastapi keeps included routers nested
+    flat = getattr(fastapi.routing, "iter_route_contexts", list)
     found = {}
-    for route in app.routes:
-        if hasattr(route, "dependant"):
+    for route in flat(app.routes):
+        if getattr(route, "dependant", None):
             for method in route.methods - {"HEAD", "OPTIONS"}:
                 found[f"{method} {route.path}"] = guard(route)
     return found
