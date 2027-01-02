@@ -42,7 +42,10 @@ def test_github_serves_an_account(data, github):
         tree = client.get(f"/repos/{repo}/git/trees/{branch}?recursive=1").json()["tree"]
         content = client.get(f"/repos/{repo}/contents/{tree[0]['path']}").json()["content"]
         assert base64.b64decode(content)
-        assert client.get(f"/repos/{repo}/readme").status_code == 200
+        raw = {"Accept": "application/vnd.github.v3.raw"}
+        for path in (f"contents/{tree[0]['path']}", "readme"):
+            encoded = client.get(f"/repos/{repo}/{path}").json()["content"]
+            assert client.get(f"/repos/{repo}/{path}", headers=raw).content == base64.b64decode(encoded)
         assert client.get(f"/repos/{repo}/commits").json()[0]["commit"]["author"]["email"].endswith("example.com")
         assert client.get(f"/repos/{repo}/pulls").json()
         assert client.get(f"/users/{login}/events/public").json()[0]["type"]
