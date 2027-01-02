@@ -62,7 +62,12 @@ class FakeGitHub(Fake):
         if parts[0] == "repos" and len(parts) >= 3:
             account = self.accounts.get(parts[1])
             repo = next((r for r in account["repos"] if r["name"] == parts[2]), None) if account else None
-            return self._repo(account, repo, parts[3:], query) if repo else NOT_FOUND
+            if not repo:
+                return NOT_FOUND
+            status, found, extra = self._repo(account, repo, parts[3:], query)
+            if "raw" in (headers.get("Accept") or "") and "encoding" in found:  # the analysis asks for the file itself
+                found = base64.b64decode(found["content"])
+            return status, found, extra
         return NOT_FOUND
 
     def _user(self, login, rest, query):

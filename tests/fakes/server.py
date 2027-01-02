@@ -3,7 +3,7 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -16,14 +16,14 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             body = {}
         query = {k: v[0] for k, v in parse_qs(parts.query).items()}
-        status, payload, headers = self.server.app.handle(self.command, parts.path, query, body, self.headers)
+        status, payload, headers = self.server.app.handle(self.command, unquote(parts.path), query, body, self.headers)
         if status is None:  # hang up without a reply
             self.close_connection = True
             return
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         try:
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "application/json" if data is not payload else "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             for name, value in headers.items():
                 self.send_header(name, value)
