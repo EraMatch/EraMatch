@@ -117,7 +117,7 @@ class AdminService:
             print(f"Error updating user role: {e}")
             await self.session.rollback()
             from fastapi import HTTPException
-            raise HTTPException(status_code=500, detail=f"Failed to update user role: {str(e)}")
+            raise HTTPException(status_code=500, detail="Failed to update user role")
 
     async def create_user(self, email: str, password: str, role: str, first_name: str, last_name: str) -> User:
         pass
@@ -604,9 +604,9 @@ class AdminService:
             await self.session.rollback()
             raise
         except Exception as e:
-            print(f"Error registering member: {e}")
+            print(f"Error registering member: {type(e).__name__}")
             await self.session.rollback()
-            raise HTTPException(status_code=500, detail=f"Failed to register member: {str(e)}")
+            raise HTTPException(status_code=500, detail="Failed to register member")
 
     async def list_recruiters_by_role(self, role: str) -> list[dict]:
         """Fetch users from organization_users filtered by role."""

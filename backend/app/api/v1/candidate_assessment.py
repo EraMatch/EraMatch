@@ -909,10 +909,14 @@ async def _start_assessment_session_impl(
 
     # 3. Fetch assessment details + sections
     assessment = await session.execute(
-        text("SELECT assessment_id, duration_minutes, passing_score FROM assessments WHERE assessment_id = :id").bindparams(
+        text("""
+            SELECT assessment_id, duration_minutes, passing_score FROM assessments
+            WHERE assessment_id = :id AND organization_id = :organization_id
+        """).bindparams(
             bindparam("id", type_=pgUUID(as_uuid=True)),
+            bindparam("organization_id", type_=pgUUID(as_uuid=True)),
         ),
-        {"id": UUID(request.assessment_id)}
+        {"id": UUID(request.assessment_id), "organization_id": org_id}
     )
     assessment_row = assessment.mappings().first()
     if not assessment_row:
@@ -1264,7 +1268,7 @@ async def save_answer(
     # 1. Verify session belongs to candidate
     verify = await session.execute(
         text("""
-            SELECT oa.session_id, oa.status
+            SELECT oa.session_id, oa.status, oa.organization_id
             FROM ongoing_assessments oa
             JOIN candidate_applications ca ON oa.application_id = ca.application_id
             WHERE oa.session_id = :session_id
@@ -1287,7 +1291,7 @@ async def save_answer(
     # 2. Get question details from question_bank (for auto-grading) or from snapshot
     question = await session.execute(
         text("""
-            SELECT question_id, question_type, correct_answer, points
+            SELECT question_id, question_type, correct_answer, points, organization_id
             FROM question_bank
             WHERE question_id = :question_id
         """).bindparams(
@@ -1296,6 +1300,8 @@ async def save_answer(
         {"question_id": UUID(request.question_id)}
     )
     q = question.mappings().first()
+    if q and q["organization_id"] != oa["organization_id"]:
+        raise HTTPException(status_code=404, detail="Question not found")
 
     # grade against the copy this candidate was given, the bank may have been edited since
     sent = await session.execute(
