@@ -307,3 +307,26 @@ seeded data.
 | All AI tolerant steps log failure | Ollama / AI service down — E2E still passes, only AI steps warn |
 | Celery tasks stuck pending | Redis not running — `redis-cli ping` should return `PONG` |
 | macOS worker crash (SIGABRT) | Backend Celery must use `--pool=threads`, not default prefork |
+
+---
+
+## Reading the emails
+
+[Mailpit](https://mailpit.axllent.org) catches every email the app sends, for any address, and sends nothing out.
+
+```bash
+mailpit --listen 127.0.0.1:8025 --smtp 127.0.0.1:1025
+```
+
+In `backend/.env`:
+
+```
+SMTP_HOST=127.0.0.1
+SMTP_PORT=1025
+SMTP_TLS=false
+CANDIDATE_URL=http://localhost:5174
+```
+
+Restart the backend and the workers, then open http://127.0.0.1:8025.
+
+The emails hold passwords and reset links. On a shared server start it with `--ui-auth-file` and keep the smtp port private.
