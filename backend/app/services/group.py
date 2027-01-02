@@ -3585,30 +3585,42 @@ class GroupService:
         if application.status in ("rejected", "holded", "withdrawn"):
             raise BadRequestException("This candidate is not moving forward, so no interview can be opened.")
 
-        # one waiting session per person, a second click must not add another
-        waiting = await self.session.execute(
-            select(LiV2Session.id).where(
+        # one open session per person, a second click changes it
+        found = await self.session.execute(
+            select(LiV2Session)
+            .where(
                 LiV2Session.application_id == data.application_id,
                 LiV2Session.group_id == group_id,
-                LiV2Session.state == "pending",
+                LiV2Session.state.in_(("pending", "in_progress")),
             )
+            .with_for_update()
         )
-        existing = waiting.scalars().first()
-        if existing:
-            return {"status": "success", "session_id": str(existing)}
+        existing = found.scalars().first()
+        if existing and existing.state == "in_progress":
+            raise BadRequestException("This interview has already started.")
 
-        room_name = f"li-v2-{secrets.token_hex(6)}"
-
-        new_session = LiV2Session(
+        at = data.scheduled_at.astimezone(timezone.utc).replace(tzinfo=None) if data.scheduled_at else None
+        plan = {
+            "scheduled_at": at,
+            "time_zone": (data.time_zone or "UTC") if at else None,
+            "planned_minutes": data.duration_minutes if at else None,
+            "meeting_link": data.meeting_link,
+        }
+        if existing and all(getattr(existing, k) == v for k, v in plan.items()):
+            return {"status": "success", "session_id": str(existing.id)}
+        before = existing.scheduled_at if existing else None
+        new_session = existing or LiV2Session(
             candidate_id=application.candidate_id,
             application_id=data.application_id,
             group_id=group_id,
             organization_id=self.org_id,
             rubric_id=rubric.id,
             bank_id=bank.id,
-            room_name=room_name,
+            room_name=f"li-v2-{secrets.token_hex(6)}",
             state="pending",
         )
+        for name, value in plan.items():
+            setattr(new_session, name, value)
         self.session.add(new_session)
 
         # Update stage progress status
@@ -3634,22 +3646,22 @@ class GroupService:
                 prog.session_type = "live_interview"
                 self.session.add(prog)
 
-        # Log activity
         log = SystemLog(
             action="interview_scheduled",
             user_id=person_id(self.user),
             organization_id=self.org_id,
             entity_type="candidate_application",
             entity_id=data.application_id,
-            details={
-                "rubric_id": str(rubric.id),
-                "bank_id": str(bank.id),
-                "room_name": room_name,
-            },
+            details={"rubric_id": str(rubric.id), "bank_id": str(bank.id), "room_name": new_session.room_name},
         )
         self.session.add(log)
+        person = await self.session.get(CandidateProfile, application.candidate_id)
+        mail = await results.interview_planned(
+            self.session, self.user, application, person, sc.stage_id if sc else None, new_session, before, existing is not None
+        )
 
         await self.session.commit()
+        await results.deliver([mail])
         return {"status": "success", "session_id": str(new_session.id)}
 
     # ── Activity Log ──────────────────────────────────────────────────────────

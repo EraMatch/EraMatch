@@ -23,6 +23,7 @@ import { LiveInterviewResults } from '../live-interview-v2/LiveInterviewResults'
 import { ActivityLogPanel } from './ActivityLogPanel';
 import { ReviewMode } from './review/ReviewMode';
 import { ScheduleInterviewModal } from './ScheduleInterviewModal';
+import { myTimeZone } from './results/interviewPlan';
 import { stageScore } from './results/recruiterMath';
 import { saveGroupAssessment } from './results/saveAssessment';
 import { GradingChecks, MissingChecksWarning, hasChecks } from './results/GradingChecks';
@@ -894,7 +895,7 @@ export function EnhancedGroupOverviewV2({
     meeting_link?: string;
   }) => {
     try {
-      await api.recruiter.scheduleInterview(groupId, data);
+      await api.recruiter.scheduleInterview(groupId, { ...data, time_zone: myTimeZone() });
       queryClient.invalidateQueries({ queryKey: queryKeys.groups.detail(groupId) });
       setRefreshKey(prev => prev + 1);
       showToast('Interview scheduled successfully');

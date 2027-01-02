@@ -39,6 +39,8 @@ from app.db.session import async_session_factory
 
 logger = logging.getLogger("eramatch.live_interview.token")
 
+JOIN_EARLY = timedelta(minutes=15)
+
 
 def _get_livekit_api():
     """Load LiveKit server API lazily so app startup does not fail on import."""
@@ -171,6 +173,10 @@ async def generate_session_token_service(
         )
     )
     session = sess_res.scalar_one_or_none()
+
+    if session and session.state == "pending" and session.scheduled_at:
+        if results.now() < session.scheduled_at - JOIN_EARLY:
+            raise BadRequestException(f"Your interview is on {results.interview_time(session)}. You can join 15 minutes before.")
 
     if not session:
         room_name = f"li-v2-{uuid4().hex[:12]}"

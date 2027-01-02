@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { resultsService } from '../../../../services/results.service';
 import { recruiterService } from '../../../../services/recruiter.service';
 import { CandidateNotes } from './CandidateNotes';
-import { ConfirmDialog } from './ConfirmDialog';
+import { InterviewDialog } from './InterviewDialog';
+import { describePlan, toRequest, type PlanForm } from './interviewPlan';
 import { topN, canOpenInterview } from './groupActions';
 import { m3 } from '../../../../lib/m3';
 import {
@@ -96,13 +97,11 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDec
     };
     const live = stage === 'live_interview' && !archived;
     // one at a time, so one refusal does not hide what the others did
-    const openInterviews = async (people: ResultItem[]) => {
+    const planInterviews = async (people: ResultItem[], plan: PlanForm) => {
         const failed: string[] = [];
         for (const person of people) {
             try {
-                await recruiterService.scheduleInterview(groupId, {
-                    application_id: person.application_id, scheduled_at: new Date().toISOString(), duration_minutes: 60,
-                });
+                await recruiterService.scheduleInterview(groupId, toRequest(person.application_id, plan));
             } catch (e: any) {
                 failed.push(`${person.name}: ${e.message}`);
             }
@@ -133,11 +132,13 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDec
     const rowButton = (label: string, onClick: () => void) => (
         <button type="button" className={m3.outlined} disabled={action.isPending} onClick={onClick}>{label}</button>
     );
+    const planButton = (i: ResultItem) =>
+        rowButton(i.interview_at ? 'Change interview' : 'Schedule interview', () => setInterviewFor([i]));
     const rowActions = (i: ResultItem): ReactNode => {
         if (archived) return null;
         const one = [i.application_id];
         const change = rowButton(i.effective_score === null ? 'Score by hand' : 'Change score', () => open({ kind: 'score', items: [i] }));
-        const interview = live && canOpenInterview(i) && rowButton('Open interview', () => setInterviewFor([i]));
+        const interview = live && canOpenInterview(i) && planButton(i);
         const decideOne = (label: string, decision: Decision) =>
             canDecide && rowButton(label, () => open({ kind: 'decide', decision, items: [i] }));
         const undo = canDecide && i.can_undo && rowButton('Undo', () => act(() => resultsService.undo(groupId, stage, one), `${i.name} is undecided again.`));
@@ -188,13 +189,14 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDec
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <h3 className="font-medium">Waiting for their live interview ({working})</h3>
                         <button type="button" className={m3.outlined} disabled={action.isPending}
-                            onClick={() => setInterviewFor(waiting)}>Open for all {working}</button>
+                            onClick={() => setInterviewFor(waiting)}>Schedule all {working}</button>
                     </div>
                     <ul className="flex flex-col gap-2">
                         {waiting.map((i) => (
                             <li key={i.application_id} className="flex flex-wrap items-center gap-2">
                                 <span className="w-full min-w-0 break-words font-medium sm:w-auto sm:flex-1">{i.name}</span>
-                                {rowButton('Open interview', () => setInterviewFor([i]))}
+                                {describePlan(i) && <span className={m3.supporting}>{describePlan(i)}</span>}
+                                {planButton(i)}
                                 <button type="button" className={m3.outlined} aria-expanded={notesFor === i.application_id}
                                     onClick={() => setNotesFor(notesFor === i.application_id ? null : i.application_id)}>Notes</button>
                                 {notesFor === i.application_id && <div className="w-full"><CandidateNotes applicationId={i.application_id} /></div>}
@@ -253,6 +255,7 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDec
                                     {i.decision_reason && `. Reason: ${i.decision_reason.replace(/\.+$/, "")}`}
                                     {i.decided_by_name && `. By ${i.decided_by_name}`}
                                 </p>
+                                {describePlan(i) && <p className={m3.supporting}>{describePlan(i)}</p>}
                                 {waitsForChecks(i) && (
                                     <button type="button" className="text-sm font-medium text-[#4F55C9] underline" onClick={onOpenChecks}>
                                         Approve the checks
@@ -303,7 +306,7 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDec
             {live && toInterview.length > 0 && (tab === 'ready' || tab === 'decided') && (
                 <div>
                     <button type="button" className={m3.outlined} onClick={() => setInterviewFor(toInterview)}>
-                        Open interviews ({toInterview.length})
+                        Schedule interviews ({toInterview.length})
                     </button>
                 </div>
             )}
@@ -323,16 +326,12 @@ export function ReviewQueue({ groupId, stage, positionTitle, isLastStage, canDec
             )}
 
             {interviewFor && (
-                <ConfirmDialog title={`Open the live interview for ${interviewFor.length}?`} confirm="Open"
-                    onCancel={() => setInterviewFor(null)}
-                    onConfirm={() => {
+                <InterviewDialog people={interviewFor} onCancel={() => setInterviewFor(null)}
+                    onConfirm={(plan) => {
                         const people = interviewFor;
                         setInterviewFor(null);
-                        act(() => openInterviews(people), `Live interview opened for ${people.map((i) => i.name).join(', ')}.`);
-                    }}>
-                    {interviewFor.map((i) => i.name).join(', ')} can join from the candidate portal once opened.
-                    A date, time or meeting link can not be saved yet, so tell them when to join.
-                </ConfirmDialog>
+                        act(() => planInterviews(people, plan), `Live interview saved for ${people.map((i) => i.name).join(', ')}.`);
+                    }} />
             )}
         </section>
     );
@@ -433,7 +432,7 @@ function History({ groupId, applicationId }: { groupId: string; applicationId: s
             {data.map((e) => (
                 <li key={e.id}>
                     {new Date(e.created_at).toLocaleString()}: {e.type.replace(/_/g, ' ')}
-                    {e.to_value && ` ${e.from_value ?? ''} -> ${e.to_value}`}
+                    {e.to_value && ` ${e.from_value ? `${e.from_value} -> ` : ''}${e.to_value}`}
                     {` by ${e.actor_name ?? e.actor_type}`}
                     {e.reason && ` (${e.reason})`}
                 </li>

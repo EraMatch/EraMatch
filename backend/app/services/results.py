@@ -13,9 +13,10 @@ import html
 import logging
 import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +25,7 @@ from app.core.actor import person_id
 from app.core.exceptions import ForbiddenException, NotFoundException
 from app.db.session import async_session_factory
 from app.models import (
+    LiV2Session,
     AIInterviewConfig,
     ApplicationEvent,
     Assessment,
@@ -752,6 +754,72 @@ def _log_mail(session: AsyncSession, app: CandidateApplication, mail: Mail, temp
     return mail
 
 
+def interview_time(live: LiV2Session) -> str:
+    """the time as the recruiter chose it, with its zone"""
+    zone = live.time_zone or "UTC"
+    local = live.scheduled_at.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(zone))
+    return f"{local:%A %d %B %Y, %H:%M} ({zone})"
+
+
+def interview_plan(live: LiV2Session | None) -> dict:
+    if live is None:
+        return {}
+    at = live.scheduled_at.replace(tzinfo=timezone.utc) if live.scheduled_at else None
+    return {
+        "interview_at": at,
+        "interview_time_zone": live.time_zone,
+        "interview_minutes": live.planned_minutes,
+        "meeting_link": live.meeting_link,
+    }
+
+
+async def open_interviews(session: AsyncSession, application_ids: list[UUID]) -> dict[UUID, LiV2Session]:
+    if not application_ids:
+        return {}
+    res = await session.execute(
+        select(LiV2Session)
+        .where(LiV2Session.application_id.in_(application_ids), LiV2Session.state.in_(("pending", "in_progress")))
+        .order_by(LiV2Session.created_at)
+    )
+    return {live.application_id: live for live in res.scalars().all()}
+
+
+async def interview_planned(
+    session: AsyncSession,
+    user: User,
+    app: CandidateApplication,
+    person: CandidateProfile,
+    stage_id: UUID | None,
+    live: LiV2Session,
+    before: datetime | None,
+    changed: bool,
+) -> Mail:
+    """record the plan and tell the candidate. the caller commits, then delivers"""
+    was = f"{before:%Y-%m-%d %H:%M} UTC" if before else None
+    at = f"{live.scheduled_at:%Y-%m-%d %H:%M} UTC" if live.scheduled_at else "any time"
+    same = was == at
+    add_event(
+        session, app, stage_id, "interview_scheduled", None if same else was, at, user=user,
+        reason="same time, new length or link" if same else None,
+    )
+
+    if live.scheduled_at:
+        lines = [
+            f"Your live interview {'is now' if changed else 'is'} on {interview_time(live)}.",
+            f"It is planned for {live.planned_minutes} minutes.",
+        ]
+    else:
+        lines = ["Your live interview is open. You can join when you are ready."]
+    lines.append(
+        f"Meeting link: {live.meeting_link}" if live.meeting_link else "Join from your home page in the candidate portal."
+    )
+    title = "Live interview changed" if changed else "Live interview"
+    _notify(session, app, person, "live_interview", "interview_scheduled", title, " ".join(lines))
+    mail = Mail(person.email, f"EraMatch: {title.lower()}", _mail_body(person.full_name, *lines))
+    await session.flush()
+    return _log_mail(session, app, mail, "interview_scheduled")
+
+
 async def invite(
     session: AsyncSession, app: CandidateApplication, person: CandidateProfile, stage: GroupStageConfig
 ) -> Mail | None:
@@ -1119,6 +1187,8 @@ async def list_results(
             res = await session.execute(select(OrganizationUser).where(OrganizationUser.id.in_(deciders)))
             names = {u.id: f"{u.first_name} {u.last_name}".strip() for u in res.scalars().all()}
 
+    live = await open_interviews(session, ids) if stage.stage_type == "live_interview" else {}
+
     items = []
     counts = {"needs_you": 0, "ready": 0, "decided": 0, "not_completed": 0}
     for row in rows:
@@ -1159,6 +1229,7 @@ async def list_results(
                 "combined_score": total,
                 "missing_stages": missing,
                 "evidence_url": _evidence_url(group, stage.stage_type, p),
+                **interview_plan(live.get(row.app.id)),
             }
         )
     items.sort(key=lambda i: (i["effective_score"] is None, -(i["effective_score"] or 0), i["name"].lower()))
@@ -1450,8 +1521,10 @@ async def _outcome(session: AsyncSession, app: CandidateApplication, position: P
         if p.status in ("unlocked", "in_progress"):
             if not running:
                 continue  # not open yet, so do not hint at it
+            live = await open_interviews(session, [app.id]) if stage.stage_type == "live_interview" else {}
             return {
                 **out,
+                **interview_plan(live.get(app.id)),
                 "state": "next_stage",
                 "updated_at": p.started_at or p.unlocked_at,
                 "next_step": f"Complete the {stage_title(stage.stage_type)}",

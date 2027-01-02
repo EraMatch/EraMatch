@@ -15,6 +15,10 @@ export interface Outcome {
     // needed to answer an offer
     offer_id?: string;
     offer_status?: 'sent' | 'accepted' | 'declined' | 'expired' | null;
+    // the plan of a live interview that is still open
+    interview_at?: string | null;
+    interview_minutes?: number | null;
+    meeting_link?: string | null;
 }
 
 export const candidateService = {

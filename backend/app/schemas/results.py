@@ -35,6 +35,10 @@ class ResultItem(BaseModel):
     combined_score: float | None = None
     missing_stages: list[str] = Field(default_factory=list)
     evidence_url: str | None = None
+    interview_at: datetime | None = None
+    interview_time_zone: str | None = None
+    interview_minutes: int | None = None
+    meeting_link: str | None = None
 
 
 class ResultCounts(BaseModel):
@@ -133,6 +137,10 @@ class CandidateOutcome(BaseModel):
     offer_id: UUID | None = None
     offer_status: str | None = None
     expires_at: datetime | None = None
+    interview_at: datetime | None = None
+    interview_time_zone: str | None = None
+    interview_minutes: int | None = None
+    meeting_link: str | None = None
 
 
 class OfferRespondRequest(BaseModel):

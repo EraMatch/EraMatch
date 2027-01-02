@@ -26,6 +26,11 @@ export interface ResultItem {
     evidence_url: string | null;
     // why it has no score, not sent by the api yet
     review_reason?: string | null;
+    // the plan of a live interview that is still open
+    interview_at?: string | null;
+    interview_time_zone?: string | null;
+    interview_minutes?: number | null;
+    meeting_link?: string | null;
 }
 
 export interface ResultsResponse {
